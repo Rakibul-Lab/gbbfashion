@@ -92,21 +92,26 @@ function ReelCard({
   product,
   index,
   onOpen,
+  isActive,
+  onActivate,
   forcePaused = false,
 }: {
   product: ReelProduct
   index: number
   onOpen: () => void
+  isActive: boolean
+  onActivate: () => void
   forcePaused?: boolean
 }) {
   const { addToCart } = useStore()
   const { format } = useCurrency()
   const [showOverlay, setShowOverlay] = useState(false)
   const [isInViewport, setIsInViewport] = useState(false)
+  const [hasLoadedVideo, setHasLoadedVideo] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
 
-  // IntersectionObserver: auto-play when visible, pause when off-screen
+  // IntersectionObserver: track visibility so off-screen videos never download or decode
   useEffect(() => {
     const card = cardRef.current
     if (!card) return
@@ -115,23 +120,30 @@ function ReelCard({
       ([entry]) => {
         setIsInViewport(entry.isIntersecting)
       },
-      { threshold: 0.3 }
+      { threshold: 0.25 }
     )
     observer.observe(card)
     return () => observer.disconnect()
   }, [])
 
-  // Play only when visible AND modal is not open; pause otherwise
+  // Latch video source only once this card becomes active in the viewport
+  useEffect(() => {
+    if (isActive && isInViewport && !forcePaused) {
+      setHasLoadedVideo(true)
+    }
+  }, [isActive, isInViewport, forcePaused])
+
+  // Play ONLY the single active card in viewport; pause all others
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
 
-    if (forcePaused || !isInViewport) {
+    if (forcePaused || !isInViewport || !isActive || !hasLoadedVideo) {
       video.pause()
       return
     }
     video.play().catch(() => {})
-  }, [isInViewport, forcePaused])
+  }, [isInViewport, isActive, forcePaused, hasLoadedVideo])
 
   const handleAddToCart = useCallback((e: React.MouseEvent) => {
     e.stopPropagation()
@@ -166,16 +178,37 @@ function ReelCard({
         ref={cardRef}
         className="relative aspect-[9/16] overflow-hidden rounded-lg bg-slate-900 cursor-pointer hover:ring-2 hover:ring-white/40 transition-all duration-300"
         onClick={onOpen}
+        onMouseEnter={onActivate}
+        onFocus={onActivate}
       >
+        {/* Lightweight poster image rendered immediately with zero video network cost */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={product.videoThumbnail || product.thumbnail}
+          alt={product.name}
+          loading="lazy"
+          decoding="async"
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+
         <video
           ref={videoRef}
-          src={product.videoSrc}
-          poster={product.videoThumbnail}
+          src={hasLoadedVideo ? product.videoSrc : undefined}
+          poster={product.videoThumbnail || product.thumbnail}
+          preload={hasLoadedVideo ? 'metadata' : 'none'}
           muted
           loop
           playsInline
-          className="w-full h-full object-fill"
+          className={`relative w-full h-full object-cover transition-opacity duration-300 ${
+            isActive && hasLoadedVideo ? 'opacity-100' : 'opacity-0'
+          }`}
         />
+
+        {!isActive && (
+          <div className="absolute top-3 right-3 w-7 h-7 rounded-full bg-black/55 backdrop-blur-xs border border-white/20 flex items-center justify-center pointer-events-none">
+            <Play className="w-3 h-3 text-white fill-white ml-0.5" />
+          </div>
+        )}
 
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/30 pointer-events-none" />
 
@@ -666,6 +699,7 @@ function ReelModal({
 export function StoriesSection() {
   const [modalOpen, setModalOpen] = useState(false)
   const [modalIndex, setModalIndex] = useState(0)
+  const [activeReelIndex, setActiveReelIndex] = useState(0)
   const [products, setProducts] = useState<ReelProduct[]>(reelProducts)
 
   useEffect(() => {
@@ -739,7 +773,7 @@ export function StoriesSection() {
 
   return (
     <>
-      <section className="w-full py-12 sm:py-16 lg:py-20 bg-white overflow-hidden">
+      <section id="stories-section" className="w-full py-12 sm:py-16 lg:py-20 bg-white overflow-hidden scroll-mt-20">
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
@@ -766,6 +800,8 @@ export function StoriesSection() {
                 product={product}
                 index={index}
                 onOpen={() => openModal(index)}
+                isActive={activeReelIndex === index}
+                onActivate={() => setActiveReelIndex(index)}
                 forcePaused={modalOpen}
               />
             </div>

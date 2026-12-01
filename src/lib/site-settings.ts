@@ -31,11 +31,14 @@ import {
   normalizePromoBanners,
   normalizeBagTheVibeContent,
   DEFAULT_BAG_THE_VIBE,
+  normalizeHeroBento,
+  DEFAULT_HERO_BENTO,
   type HeroMediaType,
   type HomepageSectionConfig,
   type PromoBannerConfig,
   type WhatsAppIconId,
   type BagTheVibeContent,
+  type HeroBentoConfig,
 } from '@/lib/site-settings-client'
 import {
   DEFAULT_INVOICE_EMAIL,
@@ -136,6 +139,7 @@ export type SiteSettings = {
   homepageSections: HomepageSectionConfig[]
   sectionMedia: SectionMediaMap
   bagTheVibe: BagTheVibeContent
+  heroBento: HeroBentoConfig
   invoiceEmail: InvoiceEmailSettings
   maintenance: MaintenanceSettings
   updatedAt?: string
@@ -222,6 +226,7 @@ export async function getSiteSettings(): Promise<SiteSettings> {
           : null
       ),
       bagTheVibe: normalizeBagTheVibeContent(parsed.bagTheVibe),
+      heroBento: normalizeHeroBento(parsed.heroBento),
       invoiceEmail: normalizeInvoiceEmailSettings(parsed.invoiceEmail),
       maintenance: normalizeMaintenanceSettings(parsed.maintenance),
       updatedAt: parsed.updatedAt,
@@ -248,6 +253,7 @@ export async function getSiteSettings(): Promise<SiteSettings> {
       homepageSections: mergeHomepageSections(null),
       sectionMedia: mergeSectionMedia(null),
       bagTheVibe: DEFAULT_BAG_THE_VIBE,
+      heroBento: DEFAULT_HERO_BENTO,
       invoiceEmail: DEFAULT_INVOICE_EMAIL,
       maintenance: DEFAULT_MAINTENANCE,
     }
@@ -321,6 +327,7 @@ export async function saveSiteSettings(patch: Partial<SiteSettings>): Promise<Si
     bagTheVibe: normalizeBagTheVibeContent(
       patch.bagTheVibe ?? current.bagTheVibe
     ),
+    heroBento: normalizeHeroBento(patch.heroBento ?? current.heroBento),
     invoiceEmail: normalizeInvoiceEmailSettings(
       patch.invoiceEmail ?? current.invoiceEmail
     ),

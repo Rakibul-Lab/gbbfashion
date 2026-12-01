@@ -9,7 +9,7 @@
   "whatsappIconId": "gradient",
   "whatsappIconUrl": "",
   "freeDeliveryMin": 2000,
-  "deliveryCharge": 100,
+  "deliveryCharge": 150,
   "facebookUrl": "https://www.facebook.com/GBBFashion",
   "instagramUrl": "",
   "tiktokUrl": "",
@@ -23,10 +23,10 @@
     {
       "id": "prime",
       "title": "The Prime Drop",
-      "subtitle": "UPTO 50% OFF",
-      "image": "",
+      "subtitle": "UPTO 50% OFF · Signature Leather",
+      "image": "/uploads/reels/color-1784102765774.png",
       "mediaType": "image",
-      "mediaUrl": "",
+      "mediaUrl": "/uploads/reels/color-1784102765774.png",
       "ctaLabel": "Shop Now",
       "linkCategory": "prime-drop",
       "enabled": true
@@ -40,13 +40,18 @@
       "mediaUrl": "",
       "ctaLabel": "Explore",
       "linkCategory": "new-arrivals",
-      "enabled": true
+      "enabled": false
     }
   ],
   "homepageSections": [
     {
       "key": "hero",
       "label": "Hero banner",
+      "enabled": true
+    },
+    {
+      "key": "promoBanners",
+      "label": "The Prime Drop & New Arrivals (Showcase)",
       "enabled": true
     },
     {
@@ -58,11 +63,6 @@
       "key": "primeShoes",
       "label": "Prime Shoes",
       "enabled": false
-    },
-    {
-      "key": "promoBanners",
-      "label": "Promo Banners",
-      "enabled": true
     },
     {
       "key": "newInTrend",
@@ -113,7 +113,7 @@
   "sectionMedia": {
     "promo_prime": {
       "type": "image",
-      "url": ""
+      "url": "/uploads/reels/color-1784102765774.png"
     },
     "promo_second": {
       "type": "image",
@@ -220,6 +220,33 @@
     "productSlug": "men-long-wallet",
     "lifestyleTagline": "Style that speaks before you do"
   },
+  "heroBento": {
+    "enabled": true,
+    "headlineLine1": "Elevate Your Style With",
+    "headlineLine2": "GBB Fashion",
+    "ctaLabel": "Explore Collections",
+    "ctaCategory": "all",
+    "badgeText": "DISCOVER OUR SIGNATURE STORY •",
+    "autoFillFromCatalog": true,
+    "enabledSlots": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "customSlotImages": [
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      ""
+    ]
+  },
   "invoiceEmail": {
     "templateId": "classic",
     "subject": "Your GBB Fashion invoice {{orderId}}",
@@ -234,5 +261,5 @@
     "message": "GBB Fashion is undergoing scheduled maintenance to improve your shopping experience. Thank you for your patience.",
     "eta": ""
   },
-  "updatedAt": "2026-11-22T12:56:40.907Z"
+  "updatedAt": "2026-12-01T05:00:33.252Z"
 }

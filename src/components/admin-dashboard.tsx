@@ -76,6 +76,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ArrowLeft,
+  ArrowRight,
   TrendingUp,
   DollarSign,
   Menu,
@@ -161,6 +162,7 @@ import { WhatsAppIconButton } from '@/components/whatsapp-icon'
 import {
   PAYMENT_METHODS,
   PAYMENT_STATUS,
+  orderLineSubtotal,
   paymentMethodLabel,
   paymentStatusLabel,
 } from '@/lib/payment'
@@ -168,7 +170,7 @@ import {
   resolveOrderItemColor,
   resolveOrderItemSize,
 } from '@/lib/product-stock'
-import { resolveOrderItemImage } from '@/lib/order-items'
+import { resolveOrderItemImage, resolveOrderItemArticleNumber } from '@/lib/order-items'
 import {
   isReturnFinalStatus,
   isReturnPendingStatus,
@@ -537,7 +539,7 @@ export function AdminDashboard() {
   const setView = useStore((s) => s.setView)
   const setUser = useStore((s) => s.setUser)
   const user = useStore((s) => s.user)
-  const { developerCredit } = useStoreCommerce()
+  const { developerCredit, deliveryCharge: currentDeliveryCharge } = useStoreCommerce()
   const { logoUrl, logoWidth, logoHeight } = useSiteLogo()
   const { symbol: currencySymbol, format: formatMoney, code: currencyCode } = useCurrency()
   const router = useRouter()
@@ -552,6 +554,45 @@ export function AdminDashboard() {
     )
   )
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('gbb_admin_sidebar_collapsed')
+      if (saved !== null) {
+        setSidebarCollapsed(saved === 'true')
+      }
+    } catch {}
+  }, [])
+
+  const toggleSidebarCollapse = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('gbb_admin_sidebar_collapsed', String(next))
+      } catch {}
+      return next
+    })
+  }, [])
+  const [profileDropdownOpen, setProfileDropdownOpen] = useState(false)
+  const profileDropdownRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (
+        profileDropdownRef.current &&
+        !profileDropdownRef.current.contains(event.target as Node)
+      ) {
+        setProfileDropdownOpen(false)
+      }
+    }
+    if (profileDropdownOpen) {
+      document.addEventListener('mousedown', handleClickOutside)
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+    }
+  }, [profileDropdownOpen])
   const [liveClock, setLiveClock] = useState(() => new Date())
 
   const pageFromUrl = searchParams?.get('page') ?? ''
@@ -602,6 +643,12 @@ export function AdminDashboard() {
   const [reelSearch, setReelSearch] = useState('')
   const [reelStatusFilter, setReelStatusFilter] = useState<'all' | 'active' | 'inactive'>('all')
   const [reelPage, setReelPage] = useState(1)
+
+  // Overview state (Date filtering & Sort)
+  const [overviewDatePreset, setOverviewDatePreset] = useState<OrderDatePreset>('all')
+  const [overviewDateFrom, setOverviewDateFrom] = useState('')
+  const [overviewDateTo, setOverviewDateTo] = useState('')
+  const [overviewSort, setOverviewSort] = useState<'newest' | 'oldest' | 'highest' | 'lowest'>('newest')
 
   // Order state
   const [orderFilter, setOrderFilter] = useState('all')
@@ -799,6 +846,48 @@ export function AdminDashboard() {
     }
   })
 
+  // Filtered orders & products for Overview based on selected date range
+  const overviewFilteredOrders = useMemo(() => {
+    return activeOrders.filter((o) =>
+      orderMatchesDateRange(o.createdAt, overviewDatePreset, overviewDateFrom, overviewDateTo)
+    )
+  }, [activeOrders, overviewDatePreset, overviewDateFrom, overviewDateTo])
+
+  const overviewFilteredProducts = useMemo(() => {
+    if (overviewDatePreset === 'all') return products
+    return products.filter((p) =>
+      orderMatchesDateRange(p.createdAt, overviewDatePreset, overviewDateFrom, overviewDateTo)
+    )
+  }, [products, overviewDatePreset, overviewDateFrom, overviewDateTo])
+
+  // Overview metrics derived from filtered data
+  const overviewProductCount = overviewFilteredProducts.length
+  const overviewOrderCount = overviewFilteredOrders.length
+  const overviewRevenue = overviewFilteredOrders.reduce((sum, o) => sum + o.totalAmount, 0)
+  const overviewItemsSold = overviewFilteredOrders.reduce(
+    (sum, o) => sum + o.items.reduce((iSum, it) => iSum + (it.quantity || 1), 0),
+    0
+  )
+  const overviewDeliveryCharges = overviewFilteredOrders.reduce((sum, o) => {
+    const itemSubtotal = orderLineSubtotal(o.items)
+    const diff = Math.max(0, o.totalAmount - itemSubtotal)
+    return sum + diff
+  }, 0)
+
+  // Sorted recent orders for Overview
+  const overviewRecentOrders = useMemo(() => {
+    const list = [...overviewFilteredOrders]
+    list.sort((a, b) => {
+      const ta = new Date(a.createdAt).getTime()
+      const tb = new Date(b.createdAt).getTime()
+      if (overviewSort === 'oldest') return ta - tb
+      if (overviewSort === 'highest') return b.totalAmount - a.totalAmount
+      if (overviewSort === 'lowest') return a.totalAmount - b.totalAmount
+      return tb - ta
+    })
+    return list.slice(0, 7)
+  }, [overviewFilteredOrders, overviewSort])
+
   const recentOrders = orders.slice(0, 5)
 
   // ─── Product handlers ──────────────────────────────────────────────────────
@@ -855,6 +944,7 @@ export function AdminDashboard() {
       setProductForm(emptyProduct)
       setColorVariants([])
       fetchProducts()
+      window.dispatchEvent(new CustomEvent('products-updated'))
     } catch {
       toast.error('Failed to save product')
     } finally {
@@ -1230,6 +1320,7 @@ export function AdminDashboard() {
       })
       fetchOrders()
       fetchProducts()
+      window.dispatchEvent(new CustomEvent('products-updated'))
     } catch {
       toast.error('Failed to confirm order')
     } finally {
@@ -1251,8 +1342,8 @@ export function AdminDashboard() {
         status === 'delivered'
           ? 'Order marked delivered'
           : status === 'cancelled'
-          ? 'Order cancelled'
-          : 'Order status saved'
+            ? 'Order cancelled'
+            : 'Order status saved'
       )
       setDraftOrderStatuses((prev) => {
         const next = { ...prev }
@@ -1267,6 +1358,7 @@ export function AdminDashboard() {
         fetchOrders()
       }
       fetchProducts()
+      window.dispatchEvent(new CustomEvent('products-updated'))
     } catch {
       toast.error('Failed to update order')
     } finally {
@@ -1757,24 +1849,65 @@ export function AdminDashboard() {
 
   // ─── Sidebar navigation items ──────────────────────────────────────────────
 
-  const navItems: { page: AdminPage; icon: typeof LayoutDashboard; label: string }[] = [
-    { page: 'overview', icon: LayoutDashboard, label: 'Overview' },
-    { page: 'products', icon: Package, label: 'Products' },
-    { page: 'categories', icon: FolderTree, label: 'Categories' },
-    { page: 'content', icon: LayoutGrid, label: 'Website' },
-    { page: 'reels', icon: Video, label: 'Reels' },
-    { page: 'orders', icon: ShoppingCart, label: 'Orders' },
-    { page: 'users', icon: Users, label: 'Users' },
-    { page: 'profile', icon: UserCircle, label: 'Profile' },
-    { page: 'settings', icon: Settings, label: 'Settings' },
-  ]
+  const navSections = useMemo(
+    () => [
+      {
+        title: 'Core Management',
+        items: [
+          { page: 'overview' as AdminPage, icon: LayoutDashboard, label: 'Overview' },
+          {
+            page: 'orders' as AdminPage,
+            icon: ShoppingCart,
+            label: 'Orders',
+            badge:
+              orders.filter((o) => o.status === 'pending').length > 0
+                ? `${orders.filter((o) => o.status === 'pending').length} New`
+                : null,
+            badgeColor: 'amber' as const,
+          },
+          {
+            page: 'products' as AdminPage,
+            icon: Package,
+            label: 'Products',
+            badge: products.length > 0 ? String(products.length) : null,
+            badgeColor: 'slate' as const,
+          },
+          { page: 'categories' as AdminPage, icon: FolderTree, label: 'Categories' },
+        ],
+      },
+      {
+        title: 'Showcase & Content',
+        items: [
+          { page: 'content' as AdminPage, icon: LayoutGrid, label: 'Website CMS' },
+          { page: 'reels' as AdminPage, icon: Video, label: 'Reels & Stories' },
+        ],
+      },
+      {
+        title: 'System & Admin',
+        items: [
+          { page: 'users' as AdminPage, icon: Users, label: 'Customers & Staff' },
+          { page: 'settings' as AdminPage, icon: Settings, label: 'Store Settings' },
+          { page: 'profile' as AdminPage, icon: UserCircle, label: 'Admin Profile' },
+        ],
+      },
+    ],
+    [orders, products]
+  )
 
   // ─── Loading state ─────────────────────────────────────────────────────────
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <Loader2 className="h-8 w-8 animate-spin text-amber-600" />
+      <div className="min-h-screen flex items-center justify-center bg-[#18120e]">
+        <div className="flex flex-col items-center gap-3">
+          <div className="relative">
+            <Loader2 className="h-10 w-10 animate-spin text-amber-500" />
+            <div className="absolute inset-0 rounded-full blur-md bg-amber-500/20" />
+          </div>
+          <p className="text-xs font-semibold text-[#d4c3b5] uppercase tracking-widest">
+            Loading GBB Console...
+          </p>
+        </div>
       </div>
     )
   }
@@ -1782,126 +1915,283 @@ export function AdminDashboard() {
   // ─── Render ────────────────────────────────────────────────────────────────
 
   return (
-    <div className="min-h-screen flex bg-slate-50">
+    <div className="min-h-screen flex bg-[#faf8f5] text-[#221813] font-sans antialiased">
       {/* Sidebar overlay on mobile */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/50 lg:hidden"
+          className="fixed inset-0 z-40 bg-[#140e0b]/70 backdrop-blur-sm lg:hidden transition-opacity"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
-      {/* Sidebar — fixed to viewport; height independent of main content */}
+      {/* Sidebar — luxury warm espresso & cognac leather atelier */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-64 flex-col bg-slate-900 text-white transform transition-transform duration-300 lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-dvh flex-col bg-gradient-to-b from-[#241a15] via-[#1c1410] to-[#150f0c] text-[#fbf6f1] border-r border-[#3a2a20] transform transition-all duration-300 ease-in-out lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        } ${sidebarCollapsed ? 'lg:w-20' : 'lg:w-72'} w-72`}
       >
-        {/* Logo */}
-        <div className="px-6 py-5 flex items-center justify-between border-b border-slate-700/50 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className="relative shrink-0 overflow-hidden rounded-lg bg-white/10"
-              style={{
-                width: Math.min(logoWidth, 48),
-                height: Math.min(logoHeight, 48),
-              }}
-            >
-              <img
-                src={logoUrl}
-                alt=""
-                className="absolute inset-0 h-full w-full object-fill object-center"
-              />
-            </span>
-            <span className="font-bold text-lg tracking-wide truncate">GBB Fashion</span>
+        {/* Subtle top ambient warm amber glow */}
+        <div
+          className="pointer-events-none absolute top-0 left-0 right-0 h-44 bg-gradient-to-b from-amber-600/15 via-amber-800/5 to-transparent blur-xl"
+          aria-hidden="true"
+        />
+
+        {/* Brand Header */}
+        <div className={`relative ${sidebarCollapsed ? 'lg:px-3 lg:justify-center' : 'px-5'} px-5 py-5 flex items-center justify-between border-b border-[#36271e] shrink-0`}>
+          <div className={`flex items-center ${sidebarCollapsed ? 'lg:justify-center' : 'gap-3'} gap-3 min-w-0`}>
+            {/* Logo Badge: crisp white background with warm gold/bronze border so the logo pops out with 100% clarity */}
+            <div className="relative shrink-0 p-1.5 rounded-xl bg-white border border-amber-500/40 shadow-sm shadow-black/15 ring-1 ring-amber-400/25">
+              <span
+                className="relative block shrink-0 overflow-hidden rounded-lg bg-white"
+                style={{
+                  width: sidebarCollapsed ? 36 : Math.max(Math.min(logoWidth, 44), 38),
+                  height: sidebarCollapsed ? 36 : Math.max(Math.min(logoHeight, 44), 38),
+                }}
+              >
+                <img
+                  src={logoUrl}
+                  alt="GBB Fashion"
+                  className="absolute inset-0 h-full w-full object-contain object-center"
+                />
+              </span>
+            </div>
+            <div className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+              <div className="flex items-center gap-1.5">
+                <span className="font-extrabold text-base tracking-wider text-[#fdf9f5] uppercase truncate">
+                  GBB Fashion
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="text-[10px] font-bold text-emerald-400 tracking-widest uppercase">
+                  Live
+                </span>
+              </div>
+            </div>
           </div>
           <button
-            className="lg:hidden text-slate-400 hover:text-white shrink-0"
+            className="lg:hidden text-[#bda89b] hover:text-white p-1 rounded-lg hover:bg-[#2c2019] transition-colors shrink-0"
             onClick={() => setSidebarOpen(false)}
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Nav items — scroll if needed */}
-        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-1">
-          {navItems.map((item) => {
-            const isActive = activePage === item.page
-            return (
-              <button
-                key={item.page}
-                onClick={() => {
-                  goToPage(item.page)
-                  setSidebarOpen(false)
-                }}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                  isActive
-                    ? 'bg-amber-500/15 text-amber-400'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <item.icon className={`h-5 w-5 ${isActive ? 'text-amber-400' : 'text-slate-400'}`} />
-                <span>{item.label}</span>
-                {isActive && (
-                  <div className="ml-auto h-1.5 w-1.5 rounded-full bg-amber-400" />
-                )}
-              </button>
-            )
-          })}
+        {/* Navigation Section Groups */}
+        <nav className={`flex-1 min-h-0 overflow-y-auto ${sidebarCollapsed ? 'lg:px-2' : 'px-3.5'} px-3.5 py-4 space-y-6`}>
+          {navSections.map((section) => (
+            <div key={section.title} className="space-y-1">
+              <div className={`px-3 pb-1 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                <p className="text-[10px] font-extrabold uppercase tracking-widest text-[#a89384]">
+                  {section.title}
+                </p>
+              </div>
+              <div className="space-y-0.5">
+                {section.items.map((item) => {
+                  const isActive = activePage === item.page
+                  return (
+                    <button
+                      key={item.page}
+                      title={sidebarCollapsed ? item.label : undefined}
+                      onClick={() => {
+                        goToPage(item.page)
+                        setSidebarOpen(false)
+                      }}
+                      className={`group w-full flex items-center ${
+                        sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between px-3'
+                      } px-3 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 cursor-pointer ${
+                        isActive
+                          ? 'bg-gradient-to-r from-amber-600/25 via-amber-700/10 to-transparent text-amber-300 shadow-xs border-l-2 border-amber-400 font-bold'
+                          : 'text-[#cbbab0] hover:bg-[#2c2019] hover:text-[#fdf9f5]'
+                        }`}
+                    >
+                      <div className={`flex items-center ${sidebarCollapsed ? 'lg:justify-center' : 'gap-3'} gap-3 min-w-0`}>
+                        <div
+                          className={`p-1.5 rounded-lg transition-colors ${
+                            isActive
+                              ? 'bg-amber-600/30 text-amber-300 ring-1 ring-amber-500/40'
+                              : 'bg-[#271d17] text-[#bda89b] group-hover:bg-[#34261e] group-hover:text-[#fdf9f5]'
+                            }`}
+                        >
+                          <item.icon className="h-4 w-4 shrink-0" />
+                        </div>
+                        <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
+                      </div>
+
+                      {/* Badges */}
+                      <div className={sidebarCollapsed ? 'lg:hidden' : 'block'}>
+                        {item.badge ? (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide shadow-xs ${
+                              item.badgeColor === 'amber'
+                                ? 'bg-amber-500 text-[#17100d] shadow-amber-500/30 animate-pulse'
+                                : 'bg-[#2b1f18] text-[#cbbab0] border border-[#3e2e24]'
+                                }`}
+                          >
+                            {item.badge}
+                          </span>
+                        ) : isActive ? (
+                          <div className="h-1.5 w-1.5 rounded-full bg-amber-400 shadow-sm shadow-amber-400/80" />
+                        ) : null}
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
 
-        {/* Bottom actions — always pinned to viewport bottom */}
-        <div className="shrink-0 border-t border-slate-700/50">
-          <div className="px-3 py-4 space-y-1">
-            <button
-              onClick={goToWebsite}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
-            >
-              <Home className="h-5 w-5 text-slate-400" />
-              <span>Back to Site</span>
-            </button>
-            <button
-              onClick={handleLogout}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-300 hover:bg-red-900/30 hover:text-red-400 transition-colors"
-            >
-              <LogOut className="h-5 w-5 text-slate-400" />
-              <span>Logout</span>
-            </button>
-          </div>
-
-          {user && (
-            <button
-              type="button"
-              onClick={() => {
-                goToPage('profile')
-                setSidebarOpen(false)
-              }}
-              className="px-4 py-3 border-t border-slate-700/50 text-left w-full hover:bg-slate-800/60 transition-colors"
-            >
-              <p className="text-sm font-medium text-white truncate">{user.name}</p>
-              <p className="text-xs text-slate-400 truncate">{user.email}</p>
-              <p className="text-[10px] text-slate-500 mt-1 uppercase tracking-wide">
-                View profile
-              </p>
-            </button>
-          )}
+        {/* Bottom Sidebar Minimizer Toggle */}
+        <div className="shrink-0 border-t border-[#36271e] bg-[#160f0c]/90 p-2.5">
+          <button
+            type="button"
+            onClick={toggleSidebarCollapse}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="hidden lg:flex w-full items-center justify-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#cbbab0] hover:text-[#fdf9f5] hover:bg-[#2c2019] border border-[#36271e] hover:border-amber-500/30 transition-all cursor-pointer group shadow-xs"
+          >
+            {sidebarCollapsed ? (
+              <ChevronRight className="h-4 w-4 text-amber-400 group-hover:scale-110 transition-transform" />
+            ) : (
+              <>
+                <ChevronLeft className="h-4 w-4 text-amber-400 group-hover:-translate-x-0.5 transition-transform" />
+                <span className="font-bold tracking-wide uppercase text-[11px] text-[#bda89b] group-hover:text-amber-300">Collapse Menu</span>
+              </>
+            )}
+          </button>
         </div>
       </aside>
 
       {/* Spacer so main content clears the fixed sidebar on desktop */}
-      <div className="hidden lg:block w-64 shrink-0" aria-hidden />
+      <div className={`hidden lg:block shrink-0 transition-all duration-300 ${sidebarCollapsed ? 'w-20' : 'w-72'}`} aria-hidden />
 
       {/* Main content */}
-      <main className="flex-1 min-w-0 min-h-screen flex flex-col">
-        {/* Top bar on mobile */}
-        <header className="lg:hidden sticky top-0 z-30 bg-white border-b border-slate-200 px-4 py-3 flex items-center gap-3">
-          <button
-            onClick={() => setSidebarOpen(true)}
-            className="text-slate-600 hover:text-slate-900"
-          >
-            <Menu className="h-6 w-6" />
-          </button>
-          <h1 className="font-bold text-lg text-slate-900 capitalize">{activePage}</h1>
+      <main className="flex-1 min-w-0 min-h-screen flex flex-col bg-[#faf8f5]">
+        {/* Modern Top Header (Desktop & Mobile) */}
+        <header className="sticky top-0 z-30 bg-[#faf8f5]/90 backdrop-blur-md border-b border-[#eae1d6] px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between gap-4 shadow-xs">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              onClick={() => setSidebarOpen(true)}
+              className="lg:hidden p-2 -ml-2 rounded-lg text-[#5a483c] hover:text-[#221813] hover:bg-[#ede5dc] transition-colors"
+              aria-label="Open sidebar"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+
+            {/* Desktop Sidebar Collapse Toggle Button */}
+            <button
+              type="button"
+              onClick={toggleSidebarCollapse}
+              className="hidden lg:flex p-2 rounded-xl text-[#5a483c] hover:text-[#221813] hover:bg-[#ede5dc] border border-[#e5dcce] bg-white transition-all shadow-xs cursor-pointer items-center justify-center"
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-label="Toggle sidebar width"
+            >
+              {sidebarCollapsed ? (
+                <ChevronRight className="h-4 w-4 text-[#735e50]" />
+              ) : (
+                <ChevronLeft className="h-4 w-4 text-[#735e50]" />
+              )}
+            </button>
+
+            <div className="flex items-center gap-2 text-base sm:text-lg text-[#221813]">
+              <span className="text-[#8a776a] font-semibold">GBB</span>
+              <ChevronRight className="h-4 w-4 text-[#b5a396] shrink-0" />
+              <h1 className="capitalize text-[#221813] font-extrabold tracking-tight">
+                {activePage}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
+            {/* Live Store Status indicator */}
+            <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-50/90 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+              <span className="relative flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+              </span>
+              <span>Store Live &amp; Synced</span>
+            </div>
+
+            {/* Quick Visit Store Link */}
+            <button
+              type="button"
+              onClick={goToWebsite}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#241a15] hover:bg-[#32241d] text-amber-300 text-xs font-bold tracking-wide transition-all duration-200 shadow-sm border border-[#3d2b21] active:scale-95 cursor-pointer"
+            >
+              <Home className="h-3.5 w-3.5 text-amber-400" />
+              <span>Visit Store</span>
+            </button>
+
+            {/* Profile Dropdown Menu */}
+            {user && (
+              <div className="relative" ref={profileDropdownRef}>
+                <button
+                  type="button"
+                  onClick={() => setProfileDropdownOpen((prev) => !prev)}
+                  className="flex items-center gap-2 p-1 pl-2.5 pr-2 rounded-full border border-[#e5dcce] hover:border-[#cfc2af] bg-white hover:bg-[#f5eee4] transition-all text-left cursor-pointer shadow-xs active:scale-95"
+                  aria-expanded={profileDropdownOpen}
+                  aria-haspopup="true"
+                >
+                  <span className="text-xs font-bold text-[#4a3a30] hidden sm:inline max-w-[120px] truncate">
+                    {user.name}
+                  </span>
+                  <span className="w-7 h-7 rounded-full bg-gradient-to-br from-amber-500 to-amber-700 text-[#17100d] font-black text-xs flex items-center justify-center shadow-xs">
+                    {user.name ? user.name[0].toUpperCase() : 'A'}
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-[#8a776a] transition-transform duration-200 ${
+                      profileDropdownOpen ? 'rotate-180 text-amber-600' : ''
+                    }`}
+                  />
+                </button>
+
+                {/* Dropdown Panel */}
+                <AnimatePresence>
+                  {profileDropdownOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                      transition={{ duration: 0.15, ease: 'easeOut' }}
+                      className="absolute right-0 top-full mt-2 w-52 rounded-2xl bg-white border border-[#e5dcce] shadow-xl shadow-black/10 p-1.5 z-50 overflow-hidden"
+                    >
+                      {/* User identity preview */}
+                      <div className="px-3 py-2 border-b border-[#f2eae1] mb-1 bg-[#faf7f3] rounded-xl">
+                        <p className="text-xs font-extrabold text-[#221813] truncate">{user.name}</p>
+                        <p className="text-[10px] text-[#8a776a] truncate mt-0.5">{user.email}</p>
+                      </div>
+
+                      {/* Button 1: Profile */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileDropdownOpen(false)
+                          goToPage('profile')
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#4a3a30] hover:text-[#17100d] hover:bg-[#f6eee5] transition-colors text-left cursor-pointer"
+                      >
+                        <UserCircle className="h-4 w-4 text-amber-600 shrink-0" />
+                        <span>Profile</span>
+                      </button>
+
+                      {/* Button 2: Logout */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileDropdownOpen(false)
+                          handleLogout()
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors text-left cursor-pointer"
+                      >
+                        <LogOut className="h-4 w-4 text-red-500 shrink-0" />
+                        <span>Logout</span>
+                      </button>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
+          </div>
         </header>
 
         {/* Page content */}
@@ -2456,11 +2746,57 @@ export function AdminDashboard() {
   // ─── Overview Page ─────────────────────────────────────────────────────────
 
   function OverviewPage() {
+    const isFiltered = overviewDatePreset !== 'all' || overviewSort !== 'newest'
+
     const statCards = [
-      { label: 'Total Products', value: totalProducts, icon: Package, color: 'text-slate-700', bg: 'bg-slate-100' },
-      { label: 'Total Orders', value: totalOrders, icon: ShoppingCart, color: 'text-emerald-600', bg: 'bg-emerald-50' },
-      { label: `Total Revenue (${currencySymbol})`, value: formatMoney(totalRevenue), icon: DollarSign, color: 'text-amber-600', bg: 'bg-amber-50' },
-      { label: 'Total Users', value: totalUsers, icon: Users, color: 'text-rose-600', bg: 'bg-rose-50' },
+      {
+        label: isFiltered ? 'Filtered Products' : 'Total Products',
+        value: overviewProductCount,
+        icon: Package,
+        color: 'text-slate-700',
+        bg: 'bg-slate-100',
+        badge: isFiltered ? 'Selected range' : 'All-time',
+      },
+      {
+        label: isFiltered ? 'Filtered Orders' : 'Total Orders',
+        value: overviewOrderCount,
+        icon: ShoppingCart,
+        color: 'text-emerald-600',
+        bg: 'bg-emerald-50',
+        badge: `${overviewItemsSold} pcs sold`,
+      },
+      {
+        label: isFiltered ? `Filtered Revenue (${currencySymbol})` : `Total Revenue (${currencySymbol})`,
+        value: formatMoney(overviewRevenue),
+        icon: DollarSign,
+        color: 'text-amber-600',
+        bg: 'bg-amber-50',
+        badge: isFiltered ? 'Date filtered' : 'Active orders',
+      },
+      {
+        label: `Delivery Charge (${currencySymbol})`,
+        value: formatMoney(overviewDeliveryCharges),
+        icon: Truck,
+        color: 'text-indigo-600',
+        bg: 'bg-indigo-50',
+        badge: `Base fee: ${currencySymbol}${currentDeliveryCharge}`,
+      },
+      {
+        label: 'Items Sold (Qty)',
+        value: overviewItemsSold,
+        icon: PackagePlus,
+        color: 'text-teal-600',
+        bg: 'bg-teal-50',
+        badge: 'Total units',
+      },
+      {
+        label: 'Total Users',
+        value: totalUsers,
+        icon: Users,
+        color: 'text-rose-600',
+        bg: 'bg-rose-50',
+        badge: 'Registered',
+      },
     ]
 
     const todayStatCards = [
@@ -2538,25 +2874,142 @@ export function AdminDashboard() {
           </div>
         </div>
 
+        {/* Overview Filters & Sorting Bar */}
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-amber-600" />
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                Analytics Range & Sort
+              </span>
+              {isFiltered && (
+                <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-800 border-amber-200 font-normal">
+                  Active filter
+                </Badge>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                value={overviewDatePreset}
+                onValueChange={(v) =>
+                  setOverviewDatePreset(
+                    v === 'today' ||
+                      v === 'yesterday' ||
+                      v === 'week' ||
+                      v === 'month' ||
+                      v === 'year' ||
+                      v === 'custom'
+                      ? v
+                      : 'all'
+                  )
+                }
+              >
+                <SelectTrigger className="w-[140px] h-8 text-xs">
+                  <SelectValue placeholder="Date range" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All-time</SelectItem>
+                  <SelectItem value="today">Today</SelectItem>
+                  <SelectItem value="yesterday">Yesterday</SelectItem>
+                  <SelectItem value="week">This week</SelectItem>
+                  <SelectItem value="month">This month</SelectItem>
+                  <SelectItem value="year">This year</SelectItem>
+                  <SelectItem value="custom">Custom range</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select
+                value={overviewSort}
+                onValueChange={(v) =>
+                  setOverviewSort(
+                    v === 'oldest' || v === 'highest' || v === 'lowest' ? v : 'newest'
+                  )
+                }
+              >
+                <SelectTrigger className="w-[145px] h-8 text-xs">
+                  <SelectValue placeholder="Sort orders" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="newest">Newest first</SelectItem>
+                  <SelectItem value="oldest">Oldest first</SelectItem>
+                  <SelectItem value="highest">Highest total</SelectItem>
+                  <SelectItem value="lowest">Lowest total</SelectItem>
+                </SelectContent>
+              </Select>
+
+              {isFiltered && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 px-2 text-xs text-slate-500 hover:text-slate-900"
+                  onClick={() => {
+                    setOverviewDatePreset('all')
+                    setOverviewDateFrom('')
+                    setOverviewDateTo('')
+                    setOverviewSort('newest')
+                  }}
+                >
+                  <RotateCcw className="h-3 w-3 mr-1" />
+                  Reset
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {overviewDatePreset === 'custom' && (
+            <div className="flex flex-col sm:flex-row gap-3 sm:items-center pt-2 border-t border-slate-100">
+              <div className="flex items-center gap-2">
+                <Label htmlFor="overview-date-from" className="text-xs text-slate-600 shrink-0">
+                  From:
+                </Label>
+                <Input
+                  id="overview-date-from"
+                  type="date"
+                  value={overviewDateFrom}
+                  onChange={(e) => setOverviewDateFrom(e.target.value)}
+                  className="w-full sm:w-[150px] h-8 text-xs"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <Label htmlFor="overview-date-to" className="text-xs text-slate-600 shrink-0">
+                  To:
+                </Label>
+                <Input
+                  id="overview-date-to"
+                  type="date"
+                  value={overviewDateTo}
+                  onChange={(e) => setOverviewDateTo(e.target.value)}
+                  className="w-full sm:w-[150px] h-8 text-xs"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Stat cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
           {statCards.map((stat, i) => (
             <motion.div
               key={stat.label}
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: i * 0.1 }}
+              transition={{ delay: i * 0.05 }}
             >
-              <Card className="rounded-xl border-slate-200">
-                <CardContent className="p-4 sm:p-6">
-                  <div className="flex items-center gap-3">
-                    <div className={`h-10 w-10 rounded-lg ${stat.bg} flex items-center justify-center`}>
-                      <stat.icon className={`h-5 w-5 ${stat.color}`} />
+              <Card className="rounded-xl border-slate-200 h-full">
+                <CardContent className="p-3.5 sm:p-4 flex flex-col justify-between h-full space-y-2">
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className={`h-8 w-8 rounded-lg ${stat.bg} flex items-center justify-center shrink-0`}>
+                      <stat.icon className={`h-4 w-4 ${stat.color}`} />
                     </div>
-                    <div>
-                      <p className="text-xs text-slate-500">{stat.label}</p>
-                      <p className="text-xl font-bold text-slate-900">{stat.value}</p>
-                    </div>
+                    {stat.badge && (
+                      <span className="text-[10px] text-slate-400 font-medium truncate max-w-[90px]" title={stat.badge}>
+                        {stat.badge}
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500 font-medium leading-tight">{stat.label}</p>
+                    <p className="text-lg font-bold text-slate-900 mt-0.5 tabular-nums tracking-tight">{stat.value}</p>
                   </div>
                 </CardContent>
               </Card>
@@ -2640,7 +3093,14 @@ export function AdminDashboard() {
         {/* Recent Orders */}
         <Card className="rounded-xl border-slate-200">
           <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle className="text-lg">Recent Orders</CardTitle>
+            <div>
+              <CardTitle className="text-lg">Recent Orders</CardTitle>
+              {isFiltered && (
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Showing sorted results matching your active date & sort selection
+                </p>
+              )}
+            </div>
             <Button
               variant="ghost"
               size="sm"
@@ -2651,8 +3111,10 @@ export function AdminDashboard() {
             </Button>
           </CardHeader>
           <CardContent>
-            {recentOrders.length === 0 ? (
-              <div className="text-center py-8 text-slate-500 text-sm">No orders yet</div>
+            {overviewRecentOrders.length === 0 ? (
+              <div className="text-center py-8 text-slate-500 text-sm">
+                {isFiltered ? 'No orders match the selected date range' : 'No orders yet'}
+              </div>
             ) : (
               <div className="overflow-x-auto">
                 <Table>
@@ -2668,7 +3130,7 @@ export function AdminDashboard() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {recentOrders.map((order) => (
+                    {overviewRecentOrders.map((order) => (
                       <TableRow key={order.id}>
                         <TableCell className="font-mono text-xs">
                           {order.id}
@@ -2996,331 +3458,347 @@ export function AdminDashboard() {
                         (variant.sizes || []).map((s) => s.label.trim().toLowerCase())
                       )
                       return (
-                      <div
-                        key={index}
-                        className="rounded-xl border border-slate-200 bg-white p-3 sm:p-4 space-y-3"
-                      >
-                        <div className="flex flex-col sm:flex-row gap-4">
-                          {/* Image + media actions */}
-                          <div className="flex sm:flex-col items-center gap-3 sm:w-28 shrink-0">
-                            <div className="relative aspect-square w-24 sm:w-full rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
-                              {variant.image ? (
-                                <img
-                                  src={variant.image}
-                                  alt={variant.name}
-                                  className="absolute inset-0 h-full w-full object-cover"
-                                />
-                              ) : (
-                                <div className="absolute inset-0 flex items-center justify-center text-slate-300">
-                                  <ImageIcon className="h-6 w-6" />
-                                </div>
-                              )}
-                            </div>
-                            <div className="flex flex-col gap-1.5 w-full min-w-0">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="h-8 w-full text-xs"
-                                onClick={() => setMediaPicker(index)}
-                              >
-                                <Images className="h-3 w-3 mr-1 shrink-0" />
-                                Select / Upload
-                              </Button>
-                              {variant.image ? (
-                                <button
-                                  type="button"
-                                  className="text-[11px] text-slate-500 hover:text-slate-800 underline-offset-2 hover:underline"
-                                  onClick={() =>
-                                    setColorVariants((prev) =>
-                                      prev.map((v, i) =>
-                                        i === index ? { ...v, image: '' } : v
-                                      )
-                                    )
-                                  }
-                                >
-                                  Clear image
-                                </button>
-                              ) : null}
-                            </div>
-                          </div>
-
-                          {/* Fields */}
-                          <div className="flex-1 min-w-0 space-y-3">
-                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                              <div className="sm:col-span-5 space-y-1.5">
-                                <Label className="text-xs text-slate-500">Color name</Label>
-                                <Input
-                                  value={variant.name}
-                                  onChange={(e) =>
-                                    setColorVariants((prev) =>
-                                      prev.map((v, i) =>
-                                        i === index ? { ...v, name: e.target.value } : v
-                                      )
-                                    )
-                                  }
-                                  placeholder="e.g. Black"
-                                />
-                              </div>
-                              <div className="sm:col-span-4 space-y-1.5">
-                                <Label className="text-xs text-slate-500">Swatch</Label>
-                                <div className="flex items-center gap-2">
-                                  <input
-                                    type="color"
-                                    value={
-                                      /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(variant.swatch)
-                                        ? variant.swatch
-                                        : '#888888'
-                                    }
-                                    onChange={(e) =>
-                                      setColorVariants((prev) =>
-                                        prev.map((v, i) =>
-                                          i === index
-                                            ? { ...v, swatch: e.target.value }
-                                            : v
-                                        )
-                                      )
-                                    }
-                                    className="h-10 w-11 shrink-0 cursor-pointer rounded-md border border-slate-200 bg-white p-1"
-                                    title="Swatch color"
+                        <div
+                          key={index}
+                          className="rounded-xl border border-slate-200 bg-white p-3 sm:p-4 space-y-3"
+                        >
+                          <div className="flex flex-col sm:flex-row gap-4">
+                            {/* Image + media actions */}
+                            <div className="flex sm:flex-col items-center gap-3 sm:w-28 shrink-0">
+                              <div className="relative aspect-square w-24 sm:w-full rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
+                                {variant.image ? (
+                                  <img
+                                    src={variant.image}
+                                    alt={variant.name}
+                                    className="absolute inset-0 h-full w-full object-cover"
                                   />
-                                  <Input
-                                    value={variant.swatch}
-                                    onChange={(e) =>
-                                      setColorVariants((prev) =>
-                                        prev.map((v, i) =>
-                                          i === index
-                                            ? { ...v, swatch: e.target.value }
-                                            : v
-                                        )
-                                      )
-                                    }
-                                    placeholder="#1a1a1a"
-                                    className="font-mono text-sm"
-                                  />
-                                </div>
+                                ) : (
+                                  <div className="absolute inset-0 flex items-center justify-center text-slate-300">
+                                    <ImageIcon className="h-6 w-6" />
+                                  </div>
+                                )}
                               </div>
-                              <div className="sm:col-span-3 space-y-1.5">
-                                <Label
-                                  htmlFor={`color-qty-${index}`}
-                                  className="text-xs text-slate-500"
-                                >
-                                  {hasSizes ? 'Total qty' : 'Qty'}
-                                </Label>
-                                <Input
-                                  id={`color-qty-${index}`}
-                                  type="number"
-                                  min={0}
-                                  step={1}
-                                  readOnly={hasSizes}
-                                  value={
-                                    hasSizes
-                                      ? sumColorQuantity(variant)
-                                      : typeof variant.quantity === 'number' &&
-                                          Number.isFinite(variant.quantity)
-                                        ? variant.quantity
-                                        : ''
-                                  }
-                                  onChange={(e) => {
-                                    if (hasSizes) return
-                                    updateColorVariantQuantity(index, e.target.value)
-                                  }}
-                                  placeholder="e.g. 10"
-                                  inputMode="numeric"
-                                  className={hasSizes ? 'bg-slate-50' : undefined}
-                                />
-                              </div>
-                            </div>
-
-                            {!hasSizes ? (
-                              <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
-                                <VariantPricingFields
-                                  idPrefix={`color-${index}`}
-                                  mode={variant.pricingMode}
-                                  price={variant.price}
-                                  originalPrice={variant.originalPrice}
-                                  currencySymbol={currencySymbol}
-                                  basePrice={productForm.price || 0}
-                                  baseOriginalPrice={productForm.originalPrice}
-                                  onModeChange={(mode) => setColorPricingMode(index, mode)}
-                                  onPriceChange={(price) =>
-                                    updateColorVariant(index, { price })
-                                  }
-                                  onOriginalPriceChange={(originalPrice) =>
-                                    updateColorVariant(index, { originalPrice })
-                                  }
-                                />
-                              </div>
-                            ) : null}
-
-                            {/* Sizes for this color */}
-                            <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div>
-                                  <p className="text-xs font-medium text-slate-800">
-                                    Sizes for this color
-                                  </p>
-                                  <p className="text-[11px] text-slate-500">
-                                    Per-size stock and pricing — each size uses base or custom price
-                                  </p>
-                                </div>
+                              <div className="flex flex-col gap-1.5 w-full min-w-0">
                                 <Button
                                   type="button"
                                   variant="outline"
                                   size="sm"
-                                  className="h-7 text-xs"
-                                  onClick={() => addSizeToColor(index)}
+                                  className="h-8 w-full text-xs"
+                                  onClick={() => setMediaPicker(index)}
                                 >
-                                  <Plus className="h-3 w-3 mr-1" />
-                                  Add size
+                                  <Images className="h-3 w-3 mr-1 shrink-0" />
+                                  Select / Upload
                                 </Button>
+                                {variant.image ? (
+                                  <button
+                                    type="button"
+                                    className="text-[11px] text-slate-500 hover:text-slate-800 underline-offset-2 hover:underline"
+                                    onClick={() =>
+                                      setColorVariants((prev) =>
+                                        prev.map((v, i) =>
+                                          i === index ? { ...v, image: '' } : v
+                                        )
+                                      )
+                                    }
+                                  >
+                                    Clear image
+                                  </button>
+                                ) : null}
+                              </div>
+                            </div>
+
+                            {/* Fields */}
+                            <div className="flex-1 min-w-0 space-y-3">
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                                <div className="sm:col-span-5 space-y-1.5">
+                                  <Label className="text-xs text-slate-500">Color name</Label>
+                                  <Input
+                                    value={variant.name}
+                                    onChange={(e) =>
+                                      setColorVariants((prev) =>
+                                        prev.map((v, i) =>
+                                          i === index ? { ...v, name: e.target.value } : v
+                                        )
+                                      )
+                                    }
+                                    placeholder="e.g. Black"
+                                  />
+                                </div>
+                                <div className="sm:col-span-4 space-y-1.5">
+                                  <Label className="text-xs text-slate-500">Swatch</Label>
+                                  <div className="flex items-center gap-2">
+                                    <input
+                                      type="color"
+                                      value={
+                                        /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(variant.swatch)
+                                          ? variant.swatch
+                                          : '#888888'
+                                      }
+                                      onChange={(e) =>
+                                        setColorVariants((prev) =>
+                                          prev.map((v, i) =>
+                                            i === index
+                                              ? { ...v, swatch: e.target.value }
+                                              : v
+                                          )
+                                        )
+                                      }
+                                      className="h-10 w-11 shrink-0 cursor-pointer rounded-md border border-slate-200 bg-white p-1"
+                                      title="Swatch color"
+                                    />
+                                    <Input
+                                      value={variant.swatch}
+                                      onChange={(e) =>
+                                        setColorVariants((prev) =>
+                                          prev.map((v, i) =>
+                                            i === index
+                                              ? { ...v, swatch: e.target.value }
+                                              : v
+                                          )
+                                        )
+                                      }
+                                      placeholder="#1a1a1a"
+                                      className="font-mono text-sm"
+                                    />
+                                  </div>
+                                </div>
+                                <div className="sm:col-span-3 space-y-1.5">
+                                  <Label
+                                    htmlFor={`color-qty-${index}`}
+                                    className="text-xs text-slate-500"
+                                  >
+                                    {hasSizes ? 'Total qty' : 'Qty'}
+                                  </Label>
+                                  <Input
+                                    id={`color-qty-${index}`}
+                                    type="number"
+                                    min={0}
+                                    step={1}
+                                    readOnly={hasSizes}
+                                    value={
+                                      hasSizes
+                                        ? sumColorQuantity(variant)
+                                        : typeof variant.quantity === 'number' &&
+                                          Number.isFinite(variant.quantity)
+                                          ? variant.quantity
+                                          : ''
+                                    }
+                                    onChange={(e) => {
+                                      if (hasSizes) return
+                                      updateColorVariantQuantity(index, e.target.value)
+                                    }}
+                                    placeholder="e.g. 10"
+                                    inputMode="numeric"
+                                    className={hasSizes ? 'bg-slate-50' : undefined}
+                                  />
+                                </div>
                               </div>
 
                               {!hasSizes ? (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {SUGGESTED_SIZE_LABELS.filter(
-                                    (label) => !usedSizeLabels.has(label.toLowerCase())
-                                  )
-                                    .slice(0, 8)
-                                    .map((label) => (
-                                      <button
-                                        key={label}
-                                        type="button"
-                                        onClick={() => addSizeToColor(index, label)}
-                                        className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:border-slate-400 hover:text-slate-900"
-                                      >
-                                        + {label}
-                                      </button>
-                                    ))}
+                                <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+                                  <VariantPricingFields
+                                    idPrefix={`color-${index}`}
+                                    mode={variant.pricingMode}
+                                    price={variant.price}
+                                    originalPrice={variant.originalPrice}
+                                    currencySymbol={currencySymbol}
+                                    basePrice={productForm.price || 0}
+                                    baseOriginalPrice={productForm.originalPrice}
+                                    onModeChange={(mode) => setColorPricingMode(index, mode)}
+                                    onPriceChange={(price) =>
+                                      updateColorVariant(index, { price })
+                                    }
+                                    onOriginalPriceChange={(originalPrice) =>
+                                      updateColorVariant(index, { originalPrice })
+                                    }
+                                  />
                                 </div>
-                              ) : (
-                                <div className="space-y-3">
-                                  {(variant.sizes || []).map((sizeRow, sizeIndex) => {
-                                    const colorBase = resolveColorPricing(
-                                      variant,
-                                      productForm.price || 0,
-                                      productForm.originalPrice
-                                    )
-                                    return (
-                                    <div
-                                      key={sizeIndex}
-                                      className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2.5"
-                                    >
-                                      <div className="grid grid-cols-[minmax(0,1fr)_72px_auto] gap-2 items-end">
-                                        <div className="space-y-1 min-w-0">
-                                          <Label className="text-[11px] text-slate-500">
-                                            Size
-                                          </Label>
-                                          <Input
-                                            value={sizeRow.label}
-                                            onChange={(e) =>
-                                              updateColorSize(index, sizeIndex, {
-                                                label: e.target.value,
-                                              })
-                                            }
-                                            placeholder="e.g. M"
-                                            className="h-9"
-                                          />
-                                        </div>
-                                        <div className="space-y-1">
-                                          <Label className="text-[11px] text-slate-500">
-                                            Qty
-                                          </Label>
-                                          <Input
-                                            type="number"
-                                            min={0}
-                                            step={1}
-                                            value={
-                                              typeof sizeRow.quantity === 'number' &&
-                                              Number.isFinite(sizeRow.quantity)
-                                                ? sizeRow.quantity
-                                                : ''
-                                            }
-                                            onChange={(e) => {
-                                              const raw = e.target.value.trim()
-                                              updateColorSize(index, sizeIndex, {
-                                                quantity:
-                                                  raw === ''
-                                                    ? undefined
-                                                    : normalizeStock(raw, 0),
-                                              })
-                                            }}
-                                            placeholder="0"
-                                            className="h-9"
-                                            inputMode="numeric"
-                                          />
-                                        </div>
-                                        <Button
-                                          type="button"
-                                          variant="ghost"
-                                          size="icon"
-                                          className="h-9 w-9 text-red-500 hover:text-red-700 hover:bg-red-50 self-end"
-                                          onClick={() => removeColorSize(index, sizeIndex)}
-                                          aria-label="Remove size"
-                                        >
-                                          <Trash2 className="h-3.5 w-3.5" />
-                                        </Button>
-                                      </div>
-                                      <div className="border-t border-slate-100 pt-2.5">
-                                        <div className="rounded-md bg-slate-50/80 border border-slate-100 px-2.5 py-2">
-                                          <VariantPricingFields
-                                            idPrefix={`color-${index}-size-${sizeIndex}`}
-                                            compact
-                                            mode={sizeRow.pricingMode}
-                                            price={sizeRow.price}
-                                            originalPrice={sizeRow.originalPrice}
-                                            currencySymbol={currencySymbol}
-                                            basePrice={colorBase.price}
-                                            baseOriginalPrice={colorBase.originalPrice}
-                                            onModeChange={(mode) =>
-                                              setSizePricingMode(index, sizeIndex, mode)
-                                            }
-                                            onPriceChange={(price) =>
-                                              updateColorSize(index, sizeIndex, { price })
-                                            }
-                                            onOriginalPriceChange={(originalPrice) =>
-                                              updateColorSize(index, sizeIndex, { originalPrice })
-                                            }
-                                          />
-                                        </div>
-                                      </div>
-                                    </div>
-                                    )
-                                  })}
-                                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              ) : null}
+
+                              {/* Sizes for this color */}
+                              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <p className="text-xs font-medium text-slate-800">
+                                      Sizes for this color
+                                    </p>
+                                    <p className="text-[11px] text-slate-500">
+                                      Per-size stock and pricing — each size uses base or custom price
+                                    </p>
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 text-xs"
+                                    onClick={() => addSizeToColor(index)}
+                                  >
+                                    <Plus className="h-3 w-3 mr-1" />
+                                    Add size
+                                  </Button>
+                                </div>
+
+                                {!hasSizes ? (
+                                  <div className="flex flex-wrap gap-1.5">
                                     {SUGGESTED_SIZE_LABELS.filter(
-                                      (label) =>
-                                        !usedSizeLabels.has(label.toLowerCase())
+                                      (label) => !usedSizeLabels.has(label.toLowerCase())
                                     )
-                                      .slice(0, 6)
+                                      .slice(0, 8)
                                       .map((label) => (
                                         <button
                                           key={label}
                                           type="button"
                                           onClick={() => addSizeToColor(index, label)}
-                                          className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:border-slate-400"
+                                          className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:border-slate-400 hover:text-slate-900"
                                         >
                                           + {label}
                                         </button>
                                       ))}
                                   </div>
-                                </div>
-                              )}
+                                ) : (
+                                  <div className="space-y-3">
+                                    {(variant.sizes || []).map((sizeRow, sizeIndex) => {
+                                      const colorBase = resolveColorPricing(
+                                        variant,
+                                        productForm.price || 0,
+                                        productForm.originalPrice
+                                      )
+                                      return (
+                                        <div
+                                          key={sizeIndex}
+                                          className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2.5"
+                                        >
+                                          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_72px_auto] gap-2 items-end">
+                                            <div className="space-y-1 min-w-0">
+                                              <Label className="text-[11px] text-slate-500">
+                                                Size
+                                              </Label>
+                                              <Input
+                                                value={sizeRow.label}
+                                                onChange={(e) =>
+                                                  updateColorSize(index, sizeIndex, {
+                                                    label: e.target.value,
+                                                  })
+                                                }
+                                                placeholder="e.g. M"
+                                                className="h-9"
+                                              />
+                                            </div>
+                                            <div className="space-y-1 min-w-0">
+                                              <Label className="text-[11px] text-slate-500 flex items-center gap-1">
+                                                <span>Article No</span>
+                                                <span className="text-[10px] text-slate-400 font-normal">(Admin only)</span>
+                                              </Label>
+                                              <Input
+                                                value={sizeRow.articleNumber || ''}
+                                                onChange={(e) =>
+                                                  updateColorSize(index, sizeIndex, {
+                                                    articleNumber: e.target.value || undefined,
+                                                  })
+                                                }
+                                                placeholder="e.g. ART-102"
+                                                className="h-9 font-mono text-xs"
+                                              />
+                                            </div>
+                                            <div className="space-y-1">
+                                              <Label className="text-[11px] text-slate-500">
+                                                Qty
+                                              </Label>
+                                              <Input
+                                                type="number"
+                                                min={0}
+                                                step={1}
+                                                value={
+                                                  typeof sizeRow.quantity === 'number' &&
+                                                    Number.isFinite(sizeRow.quantity)
+                                                    ? sizeRow.quantity
+                                                    : ''
+                                                }
+                                                onChange={(e) => {
+                                                  const raw = e.target.value.trim()
+                                                  updateColorSize(index, sizeIndex, {
+                                                    quantity:
+                                                      raw === ''
+                                                        ? undefined
+                                                        : normalizeStock(raw, 0),
+                                                  })
+                                                }}
+                                                placeholder="0"
+                                                className="h-9"
+                                                inputMode="numeric"
+                                              />
+                                            </div>
+                                            <Button
+                                              type="button"
+                                              variant="ghost"
+                                              size="icon"
+                                              className="h-9 w-9 text-red-500 hover:text-red-700 hover:bg-red-50 self-end"
+                                              onClick={() => removeColorSize(index, sizeIndex)}
+                                              aria-label="Remove size"
+                                            >
+                                              <Trash2 className="h-3.5 w-3.5" />
+                                            </Button>
+                                          </div>
+                                          <div className="border-t border-slate-100 pt-2.5">
+                                            <div className="rounded-md bg-slate-50/80 border border-slate-100 px-2.5 py-2">
+                                              <VariantPricingFields
+                                                idPrefix={`color-${index}-size-${sizeIndex}`}
+                                                compact
+                                                mode={sizeRow.pricingMode}
+                                                price={sizeRow.price}
+                                                originalPrice={sizeRow.originalPrice}
+                                                currencySymbol={currencySymbol}
+                                                basePrice={colorBase.price}
+                                                baseOriginalPrice={colorBase.originalPrice}
+                                                onModeChange={(mode) =>
+                                                  setSizePricingMode(index, sizeIndex, mode)
+                                                }
+                                                onPriceChange={(price) =>
+                                                  updateColorSize(index, sizeIndex, { price })
+                                                }
+                                                onOriginalPriceChange={(originalPrice) =>
+                                                  updateColorSize(index, sizeIndex, { originalPrice })
+                                                }
+                                              />
+                                            </div>
+                                          </div>
+                                        </div>
+                                      )
+                                    })}
+                                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                      {SUGGESTED_SIZE_LABELS.filter(
+                                        (label) =>
+                                          !usedSizeLabels.has(label.toLowerCase())
+                                      )
+                                        .slice(0, 6)
+                                        .map((label) => (
+                                          <button
+                                            key={label}
+                                            type="button"
+                                            onClick={() => addSizeToColor(index, label)}
+                                            className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:border-slate-400"
+                                          >
+                                            + {label}
+                                          </button>
+                                        ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                          </div>
 
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="text-red-500 hover:text-red-700 hover:bg-red-50 shrink-0 self-start"
-                            onClick={() => removeColorVariant(index)}
-                            aria-label="Remove color"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="text-red-500 hover:text-red-700 hover:bg-red-50 shrink-0 self-start"
+                              onClick={() => removeColorVariant(index)}
+                              aria-label="Remove color"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </div>
                         </div>
-                      </div>
                       )
                     })}
                   </div>
@@ -3747,9 +4225,8 @@ export function AdminDashboard() {
                             return (
                               <div className="flex flex-col items-start gap-1">
                                 <span
-                                  className={`text-sm font-semibold tabular-nums ${
-                                    available ? 'text-slate-900' : 'text-red-600'
-                                  }`}
+                                  className={`text-sm font-semibold tabular-nums ${available ? 'text-slate-900' : 'text-red-600'
+                                    }`}
                                 >
                                   {qty}
                                 </span>
@@ -3936,20 +4413,18 @@ export function AdminDashboard() {
                         </TableCell>
                         <TableCell>
                           <span
-                            className={`text-sm font-semibold tabular-nums ${
-                              (reel.stock ?? 0) > 0 ? 'text-slate-900' : 'text-red-600'
-                            }`}
+                            className={`text-sm font-semibold tabular-nums ${(reel.stock ?? 0) > 0 ? 'text-slate-900' : 'text-red-600'
+                              }`}
                           >
                             {typeof reel.stock === 'number' ? reel.stock : 0}
                           </span>
                         </TableCell>
                         <TableCell>
                           <Badge
-                            className={`text-[10px] ${
-                              reel.isActive
-                                ? 'bg-emerald-500 text-white hover:bg-emerald-500'
-                                : 'bg-slate-500 text-white hover:bg-slate-500'
-                            }`}
+                            className={`text-[10px] ${reel.isActive
+                              ? 'bg-emerald-500 text-white hover:bg-emerald-500'
+                              : 'bg-slate-500 text-white hover:bg-slate-500'
+                              }`}
                           >
                             {reel.isActive ? 'Active' : 'Inactive'}
                           </Badge>
@@ -4161,9 +4636,8 @@ export function AdminDashboard() {
                 key={status}
                 variant={orderFilter === status ? 'default' : 'outline'}
                 size="sm"
-                className={`rounded-lg capitalize ${
-                  orderFilter === status ? 'bg-slate-900 hover:bg-slate-800 text-white' : ''
-                }`}
+                className={`rounded-lg capitalize ${orderFilter === status ? 'bg-slate-900 hover:bg-slate-800 text-white' : ''
+                  }`}
                 onClick={() => setOrderFilter(status)}
               >
                 {status}
@@ -4240,363 +4714,197 @@ export function AdminDashboard() {
                       const isRmaFinal = isReturnFinalStatus(order.status)
                       const pendingRma = pendingReturnForOrder(order)
                       return (
-                      <Fragment key={order.id}>
-                        <TableRow
-                          onClick={(e) => {
-                            const target = e.target as HTMLElement
-                            if (target.closest('button, a, input, select, textarea, [role="button"], [role="combobox"]')) {
-                              return
-                            }
-                            if (hasOrderTableDraggedRef.current) {
-                              return
-                            }
-                            setExpandedOrder(expandedOrder === order.id ? null : order.id)
-                          }}
-                          className={`cursor-pointer transition-colors hover:bg-slate-50/80 ${
-                            expandedOrder === order.id ? 'bg-slate-50/70 font-medium' : ''
-                          }`}
-                        >
-                          <TableCell className="w-10 text-center px-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setExpandedOrder(expandedOrder === order.id ? null : order.id)
-                              }}
-                              className="text-slate-400 hover:text-slate-600 p-1"
-                              title={expandedOrder === order.id ? 'Collapse details' : 'View details'}
-                            >
-                              {expandedOrder === order.id ? (
-                                <ChevronUp className="h-4 w-4" />
-                              ) : (
-                                <ChevronDown className="h-4 w-4" />
-                              )}
-                            </button>
-                          </TableCell>
-                          <TableCell className="font-mono text-xs w-36 select-text">
-                            {order.id}
-                          </TableCell>
-                          <TableCell className="w-56 select-text">
-                            <div>
-                              <p className="font-medium text-slate-900 leading-snug">{order.customerName}</p>
-                              <p className="text-xs text-slate-500 truncate" title={order.customerEmail}>{order.customerEmail}</p>
-                              <p className="text-xs text-slate-400">{order.customerPhone}</p>
-                            </div>
-                          </TableCell>
-                          <TableCell className="align-middle w-64 select-text">
-                            <div className="space-y-2 py-1 max-w-[240px]">
-                              {order.items.map((item) => {
-                                const itemImg = resolveOrderItemImage(item, products)
-                                const baseName = orderItemBaseName(item.productName)
-                                const itemColor = resolveOrderItemColor(null, item.productName)
-                                const itemSize = resolveOrderItemSize(null, item.productName)
-                                return (
-                                  <div key={item.id} className="flex items-center gap-2.5">
-                                    <div
-                                      className={`${productThumbClass} w-10 h-10 rounded-md border border-slate-200 shrink-0 bg-slate-50 overflow-hidden`}
-                                    >
-                                      {itemImg ? (
-                                        <img
-                                          src={itemImg}
-                                          alt={item.productName}
-                                          draggable={false}
-                                          className="absolute inset-0 h-full w-full object-cover pointer-events-none select-none"
-                                        />
-                                      ) : (
-                                        <div className="flex h-full w-full items-center justify-center text-slate-300">
-                                          <Package className="h-4 w-4" />
-                                        </div>
-                                      )}
-                                    </div>
-                                    <div className="min-w-0 flex-1">
-                                      <p
-                                        className="text-xs font-medium text-slate-900 line-clamp-1 leading-snug"
-                                        title={item.productName}
+                        <Fragment key={order.id}>
+                          <TableRow
+                            onClick={(e) => {
+                              const target = e.target as HTMLElement
+                              if (target.closest('button, a, input, select, textarea, [role="button"], [role="combobox"]')) {
+                                return
+                              }
+                              if (hasOrderTableDraggedRef.current) {
+                                return
+                              }
+                              setExpandedOrder(expandedOrder === order.id ? null : order.id)
+                            }}
+                            className={`cursor-pointer transition-colors hover:bg-slate-50/80 ${expandedOrder === order.id ? 'bg-slate-50/70 font-medium' : ''
+                              }`}
+                          >
+                            <TableCell className="w-10 text-center px-1">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setExpandedOrder(expandedOrder === order.id ? null : order.id)
+                                }}
+                                className="text-slate-400 hover:text-slate-600 p-1"
+                                title={expandedOrder === order.id ? 'Collapse details' : 'View details'}
+                              >
+                                {expandedOrder === order.id ? (
+                                  <ChevronUp className="h-4 w-4" />
+                                ) : (
+                                  <ChevronDown className="h-4 w-4" />
+                                )}
+                              </button>
+                            </TableCell>
+                            <TableCell className="font-mono text-xs w-36 select-text">
+                              {order.id}
+                            </TableCell>
+                            <TableCell className="w-56 select-text">
+                              <div>
+                                <p className="font-medium text-slate-900 leading-snug">{order.customerName}</p>
+                                <p className="text-xs text-slate-500 truncate" title={order.customerEmail}>{order.customerEmail}</p>
+                                <p className="text-xs text-slate-400">{order.customerPhone}</p>
+                              </div>
+                            </TableCell>
+                            <TableCell className="align-middle w-64 select-text">
+                              <div className="space-y-2 py-1 max-w-[240px]">
+                                {order.items.map((item) => {
+                                  const itemImg = resolveOrderItemImage(item, products)
+                                  const baseName = orderItemBaseName(item.productName)
+                                  const itemColor = resolveOrderItemColor(null, item.productName)
+                                  const itemSize = resolveOrderItemSize(null, item.productName)
+                                  const itemArticle = resolveOrderItemArticleNumber(item, products)
+                                  return (
+                                    <div key={item.id} className="flex items-center gap-2.5">
+                                      <div
+                                        className={`${productThumbClass} w-10 h-10 rounded-md border border-slate-200 shrink-0 bg-slate-50 overflow-hidden`}
                                       >
-                                        {baseName}
-                                      </p>
-                                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                                        <span className="font-semibold text-slate-700">×{item.quantity}</span>
-                                        {itemColor && (
-                                          <span className="text-slate-500">· {itemColor}</span>
-                                        )}
-                                        {itemSize && (
-                                          <span className="text-slate-400">({itemSize})</span>
+                                        {itemImg ? (
+                                          <img
+                                            src={itemImg}
+                                            alt={item.productName}
+                                            draggable={false}
+                                            className="absolute inset-0 h-full w-full object-cover pointer-events-none select-none"
+                                          />
+                                        ) : (
+                                          <div className="flex h-full w-full items-center justify-center text-slate-300">
+                                            <Package className="h-4 w-4" />
+                                          </div>
                                         )}
                                       </div>
+                                      <div className="min-w-0 flex-1">
+                                        <p
+                                          className="text-xs font-medium text-slate-900 line-clamp-1 leading-snug"
+                                          title={item.productName}
+                                        >
+                                          {baseName}
+                                        </p>
+                                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                                          <span className="font-semibold text-slate-700">×{item.quantity}</span>
+                                          {itemColor && (
+                                            <span className="text-slate-500">· {itemColor}</span>
+                                          )}
+                                          {itemSize && (
+                                            <span className="text-slate-400">({itemSize})</span>
+                                          )}
+                                          {itemArticle && (
+                                            <span
+                                              className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-700 border border-slate-200"
+                                              title={`Article Number: ${itemArticle}`}
+                                            >
+                                              Art: {itemArticle}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
                                     </div>
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-sm text-slate-600 w-24 select-text">
-                            {variantSummary.colors.length > 0 ? (
-                              <span className="line-clamp-2" title={variantSummary.colors.join(', ')}>
-                                {variantSummary.colors.join(', ')}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </TableCell>
-                          <TableCell className="text-sm text-slate-600 w-24 select-text">
-                            {variantSummary.sizes.length > 0 ? (
-                              <span className="line-clamp-2" title={variantSummary.sizes.join(', ')}>
-                                {variantSummary.sizes.join(', ')}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </TableCell>
-                          <TableCell className="font-medium w-28 tabular-nums select-text">
-                            {currencySymbol}{order.totalAmount.toLocaleString()}
-                          </TableCell>
-                          <TableCell className="w-36 select-text">
-                            <div className="space-y-1 min-w-[8.5rem]">
-                              <p className="text-xs font-semibold text-slate-800">
-                                {paymentMethodLabel(order.paymentMethod)}
-                              </p>
-                              <Badge
-                                className={`text-[10px] ${
-                                  paymentStatusColors[order.paymentStatus || 'unpaid'] ||
-                                  'bg-slate-100 text-slate-700'
-                                }`}
-                              >
-                                {paymentStatusLabel(order.paymentStatus)}
-                              </Badge>
-                              {order.paymentStatus !== 'paid' &&
-                              order.paymentStatus !== 'refunded' &&
-                              order.status !== 'cancelled' ? (
-                                <p className="text-[10px] font-medium text-orange-600">
-                                  Due {currencySymbol}
-                                  {order.totalAmount.toLocaleString()}
-                                </p>
-                              ) : order.paymentStatus === 'paid' ? (
-                                <p className="text-[10px] text-emerald-600">Fully paid</p>
-                              ) : null}
-                            </div>
-                          </TableCell>
-                          <TableCell className="w-32">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge
-                                className={`text-xs ${statusColors[order.status] || 'bg-slate-100 text-slate-700'}`}
-                              >
-                                {order.status.charAt(0).toUpperCase() + order.status.slice(1)}
-                              </Badge>
-                              {(order.returns?.length ?? 0) > 0 && (
-                                <Badge
-                                  variant="outline"
-                                  className="text-[10px] border-amber-300 text-amber-800 bg-amber-50"
-                                  title="Return / exchange history"
-                                >
-                                  RMA ×{order.returns!.length}
-                                </Badge>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-sm text-slate-600 w-28 whitespace-nowrap select-text">
-                            {new Date(order.createdAt).toLocaleDateString()}
-                          </TableCell>
-                          <TableCell className="text-right w-80 min-w-[320px] pr-6">
-                            <div className="flex items-center justify-end gap-1.5">
-                              {isPending ? (
-                                <div className="flex items-center justify-end gap-1.5 ml-auto">
-                                  <Button
-                                    size="sm"
-                                    className="h-8 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 shrink-0"
-                                    disabled={savingOrderId === order.id}
-                                    onClick={() => setConfirmOrder(order)}
-                                  >
-                                    {savingOrderId === order.id ? (
-                                      <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                                    ) : (
-                                      <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-                                    )}
-                                    Confirm order
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
-                                    disabled={savingOrderId === order.id}
-                                    title="Cancel order"
-                                    onClick={() => handleUpdateOrderStatus(order.id, 'cancelled')}
-                                  >
-                                    <X className="h-3.5 w-3.5" />
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
-                                    title="Delete order"
-                                    onClick={() => openDeleteDialog('order', order.id)}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </Button>
-                                </div>
-                              ) : isRmaPending ? (
-                                <div className="flex items-center justify-end gap-1.5 ml-auto">
-                                  <Button
-                                    size="sm"
-                                    className="h-8 rounded-lg bg-amber-700 hover:bg-amber-800 text-white px-3 shrink-0"
-                                    disabled={savingOrderId === order.id || !pendingRma}
-                                    onClick={() => void handleConfirmReturn(order)}
-                                  >
-                                    {savingOrderId === order.id ? (
-                                      <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                                    ) : (
-                                      <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-                                    )}
-                                    {order.status === 'exchanging'
-                                      ? 'Confirm exchange'
-                                      : 'Confirm return'}
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 rounded-lg px-2.5 shrink-0"
-                                    disabled={savingOrderId === order.id || !pendingRma}
-                                    title="Cancel pending return/exchange"
-                                    onClick={() => void handleCancelReturn(order)}
-                                  >
-                                    Cancel
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 w-8 p-0 rounded-lg shrink-0"
-                                    title="View invoice"
-                                    onClick={() => setInvoiceOrder(order)}
-                                  >
-                                    <FileText className="h-3.5 w-3.5" />
-                                  </Button>
-                                </div>
-                              ) : isRmaFinal ? (
-                                <div className="flex items-center justify-end gap-1.5 ml-auto">
-                                  <div className="w-8 h-8 shrink-0" />
-                                  <div className="w-8 h-8 shrink-0" />
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 w-8 p-0 rounded-lg shrink-0"
-                                    title="View invoice"
-                                    onClick={() => setInvoiceOrder(order)}
-                                  >
-                                    <FileText className="h-3.5 w-3.5" />
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
-                                    title="Delete order"
-                                    onClick={() => openDeleteDialog('order', order.id)}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </Button>
-                                </div>
+                                  )
+                                })}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-sm text-slate-600 w-24 select-text">
+                              {variantSummary.colors.length > 0 ? (
+                                <span className="line-clamp-2" title={variantSummary.colors.join(', ')}>
+                                  {variantSummary.colors.join(', ')}
+                                </span>
                               ) : (
-                                <>
-                                  <div className="flex items-center gap-1.5">
-                                    <Select
-                                      value={draftOrderStatuses[order.id] ?? order.status}
-                                      onValueChange={(value) =>
-                                        setDraftOrderStatuses((prev) => ({
-                                          ...prev,
-                                          [order.id]: value,
-                                        }))
-                                      }
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-sm text-slate-600 w-24 select-text">
+                              {variantSummary.sizes.length > 0 ? (
+                                <span className="line-clamp-2" title={variantSummary.sizes.join(', ')}>
+                                  {variantSummary.sizes.join(', ')}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="font-medium w-28 tabular-nums select-text">
+                              {currencySymbol}{order.totalAmount.toLocaleString()}
+                            </TableCell>
+                            <TableCell className="w-36 select-text">
+                              <div className="space-y-1 min-w-[8.5rem]">
+                                <p className="text-xs font-semibold text-slate-800">
+                                  {paymentMethodLabel(order.paymentMethod)}
+                                </p>
+                                <Badge
+                                  className={`text-[10px] ${paymentStatusColors[order.paymentStatus || 'unpaid'] ||
+                                    'bg-slate-100 text-slate-700'
+                                    }`}
+                                >
+                                  {paymentStatusLabel(order.paymentStatus)}
+                                </Badge>
+                                {order.paymentStatus !== 'paid' &&
+                                  order.paymentStatus !== 'refunded' &&
+                                  order.status !== 'cancelled' ? (
+                                  <p className="text-[10px] font-medium text-orange-600">
+                                    Due {currencySymbol}
+                                    {order.totalAmount.toLocaleString()}
+                                  </p>
+                                ) : order.paymentStatus === 'paid' ? (
+                                  <p className="text-[10px] text-emerald-600">Fully paid</p>
+                                ) : null}
+                              </div>
+                            </TableCell>
+                            <TableCell className="w-32">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge
+                                  className={`text-xs ${statusColors[order.status] || 'bg-slate-100 text-slate-700'}`}
+                                >
+                                  {order.status.charAt(0).toUpperCase() + order.status.slice(1)}
+                                </Badge>
+                                {(order.returns?.length ?? 0) > 0 && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px] border-amber-300 text-amber-800 bg-amber-50"
+                                    title="Return / exchange history"
+                                  >
+                                    RMA ×{order.returns!.length}
+                                  </Badge>
+                                )}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-sm text-slate-600 w-28 whitespace-nowrap select-text">
+                              {new Date(order.createdAt).toLocaleDateString()}
+                            </TableCell>
+                            <TableCell className="text-right w-80 min-w-[320px] pr-6">
+                              <div className="flex items-center justify-end gap-1.5">
+                                {isPending ? (
+                                  <div className="flex items-center justify-end gap-1.5 ml-auto">
+                                    <Button
+                                      size="sm"
+                                      className="h-8 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 shrink-0"
+                                      disabled={savingOrderId === order.id}
+                                      onClick={() => setConfirmOrder(order)}
                                     >
-                                      <SelectTrigger className="h-8 w-28 text-xs shrink-0">
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent>
-                                        <SelectItem value="pending">Pending</SelectItem>
-                                        <SelectItem value="processing">Processing</SelectItem>
-                                        <SelectItem value="shipped">Shipped</SelectItem>
-                                        <SelectItem value="delivered">Delivered</SelectItem>
-                                        <SelectItem value="cancelled">Cancelled</SelectItem>
-                                      </SelectContent>
-                                    </Select>
-                                    {(draftOrderStatuses[order.id] ?? order.status) !==
-                                      order.status && (
-                                      <Button
-                                        size="sm"
-                                        className="h-8 rounded-lg bg-slate-900 hover:bg-slate-800 text-white px-2.5 text-xs shrink-0"
-                                        disabled={savingOrderId === order.id}
-                                        onClick={() =>
-                                          handleUpdateOrderStatus(
-                                            order.id,
-                                            draftOrderStatuses[order.id] ?? order.status
-                                          )
-                                        }
-                                      >
-                                        {savingOrderId === order.id ? (
-                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                        ) : (
-                                          <>
-                                            <Save className="h-3 w-3 mr-1" />
-                                            Save
-                                          </>
-                                        )}
-                                      </Button>
-                                    )}
-                                  </div>
-
-                                  {/* Fixed 4-slot grid: Cash, Exchange, Invoice, Delete */}
-                                  <div className="flex items-center gap-1.5 ml-auto">
-                                    {/* Slot 1: Cash received */}
-                                    {order.paymentMethod === PAYMENT_METHODS.COD &&
-                                    order.paymentStatus !== PAYMENT_STATUS.PAID &&
-                                    order.status === 'delivered' ? (
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="h-8 w-8 p-0 rounded-lg border-emerald-200 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 shrink-0"
-                                        title="Cash received"
-                                        disabled={savingOrderId === order.id}
-                                        onClick={() => setCashReceivedOrder(order)}
-                                      >
-                                        {savingOrderId === order.id ? (
-                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                        ) : (
-                                          <Banknote className="h-3.5 w-3.5" />
-                                        )}
-                                      </Button>
-                                    ) : (
-                                      <div className="w-8 h-8 shrink-0" />
-                                    )}
-
-                                    {/* Slot 2: Return / Exchange */}
-                                    {order.status === 'delivered' ? (
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="h-8 w-8 p-0 rounded-lg border-amber-200 text-amber-800 hover:bg-amber-50 shrink-0"
-                                        title="Return / Exchange"
-                                        onClick={() => setReturnExchangeOrder(order)}
-                                      >
-                                        <ArrowLeftRight className="h-3.5 w-3.5" />
-                                      </Button>
-                                    ) : (
-                                      <div className="w-8 h-8 shrink-0" />
-                                    )}
-
-                                    {/* Slot 3: Invoice */}
-                                    {order.status !== 'cancelled' ? (
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="h-8 w-8 p-0 rounded-lg shrink-0"
-                                        title="View invoice"
-                                        onClick={() => setInvoiceOrder(order)}
-                                      >
-                                        <FileText className="h-3.5 w-3.5" />
-                                      </Button>
-                                    ) : (
-                                      <div className="w-8 h-8 shrink-0" />
-                                    )}
-
-                                    {/* Slot 4: Delete */}
+                                      {savingOrderId === order.id ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
+                                      ) : (
+                                        <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
+                                      )}
+                                      Confirm order
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
+                                      disabled={savingOrderId === order.id}
+                                      title="Cancel order"
+                                      onClick={() => handleUpdateOrderStatus(order.id, 'cancelled')}
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </Button>
                                     <Button
                                       size="sm"
                                       variant="outline"
@@ -4607,350 +4915,534 @@ export function AdminDashboard() {
                                       <Trash2 className="h-3.5 w-3.5" />
                                     </Button>
                                   </div>
-                                </>
-                              )}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                        {expandedOrder === order.id && (
-                          <TableRow className="hover:bg-transparent cursor-default">
-                            <TableCell colSpan={orderColSpan} className="bg-slate-50/50 px-8 py-4 cursor-default">
-                              <div className="space-y-3">
-                                <div className="flex flex-wrap items-center justify-between gap-3">
-                                  <p className="text-sm font-medium text-slate-700">Order Items</p>
-                                  {isPending ? (
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <Button
-                                        size="sm"
-                                        className="rounded-lg h-8 bg-emerald-700 hover:bg-emerald-800 text-white"
-                                        disabled={savingOrderId === order.id}
-                                        onClick={() => setConfirmOrder(order)}
+                                ) : isRmaPending ? (
+                                  <div className="flex items-center justify-end gap-1.5 ml-auto">
+                                    <Button
+                                      size="sm"
+                                      className="h-8 rounded-lg bg-amber-700 hover:bg-amber-800 text-white px-3 shrink-0"
+                                      disabled={savingOrderId === order.id || !pendingRma}
+                                      onClick={() => void handleConfirmReturn(order)}
+                                    >
+                                      {savingOrderId === order.id ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
+                                      ) : (
+                                        <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
+                                      )}
+                                      {order.status === 'exchanging'
+                                        ? 'Confirm exchange'
+                                        : 'Confirm return'}
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 rounded-lg px-2.5 shrink-0"
+                                      disabled={savingOrderId === order.id || !pendingRma}
+                                      title="Cancel pending return/exchange"
+                                      onClick={() => void handleCancelReturn(order)}
+                                    >
+                                      Cancel
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 w-8 p-0 rounded-lg shrink-0"
+                                      title="View invoice"
+                                      onClick={() => setInvoiceOrder(order)}
+                                    >
+                                      <FileText className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                ) : isRmaFinal ? (
+                                  <div className="flex items-center justify-end gap-1.5 ml-auto">
+                                    <div className="w-8 h-8 shrink-0" />
+                                    <div className="w-8 h-8 shrink-0" />
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 w-8 p-0 rounded-lg shrink-0"
+                                      title="View invoice"
+                                      onClick={() => setInvoiceOrder(order)}
+                                    >
+                                      <FileText className="h-3.5 w-3.5" />
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
+                                      title="Delete order"
+                                      onClick={() => openDeleteDialog('order', order.id)}
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="flex items-center gap-1.5">
+                                      <Select
+                                        value={draftOrderStatuses[order.id] ?? order.status}
+                                        onValueChange={(value) =>
+                                          setDraftOrderStatuses((prev) => ({
+                                            ...prev,
+                                            [order.id]: value,
+                                          }))
+                                        }
                                       >
-                                        {savingOrderId === order.id ? (
-                                          <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
-                                        ) : (
-                                          <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                                        <SelectTrigger className="h-8 w-28 text-xs shrink-0">
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                          <SelectItem value="pending">Pending</SelectItem>
+                                          <SelectItem value="processing">Processing</SelectItem>
+                                          <SelectItem value="shipped">Shipped</SelectItem>
+                                          <SelectItem value="delivered">Delivered</SelectItem>
+                                          <SelectItem value="cancelled">Cancelled</SelectItem>
+                                        </SelectContent>
+                                      </Select>
+                                      {(draftOrderStatuses[order.id] ?? order.status) !==
+                                        order.status && (
+                                          <Button
+                                            size="sm"
+                                            className="h-8 rounded-lg bg-slate-900 hover:bg-slate-800 text-white px-2.5 text-xs shrink-0"
+                                            disabled={savingOrderId === order.id}
+                                            onClick={() =>
+                                              handleUpdateOrderStatus(
+                                                order.id,
+                                                draftOrderStatuses[order.id] ?? order.status
+                                              )
+                                            }
+                                          >
+                                            {savingOrderId === order.id ? (
+                                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                            ) : (
+                                              <>
+                                                <Save className="h-3 w-3 mr-1" />
+                                                Save
+                                              </>
+                                            )}
+                                          </Button>
                                         )}
-                                        Confirm order
-                                      </Button>
+                                    </div>
+
+                                    {/* Fixed 4-slot grid: Cash, Exchange, Invoice, Delete */}
+                                    <div className="flex items-center gap-1.5 ml-auto">
+                                      {/* Slot 1: Cash received */}
+                                      {order.paymentMethod === PAYMENT_METHODS.COD &&
+                                        order.paymentStatus !== PAYMENT_STATUS.PAID &&
+                                        order.status === 'delivered' ? (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-8 w-8 p-0 rounded-lg border-emerald-200 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 shrink-0"
+                                          title="Cash received"
+                                          disabled={savingOrderId === order.id}
+                                          onClick={() => setCashReceivedOrder(order)}
+                                        >
+                                          {savingOrderId === order.id ? (
+                                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                          ) : (
+                                            <Banknote className="h-3.5 w-3.5" />
+                                          )}
+                                        </Button>
+                                      ) : (
+                                        <div className="w-8 h-8 shrink-0" />
+                                      )}
+
+                                      {/* Slot 2: Return / Exchange */}
+                                      {order.status === 'delivered' ? (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-8 w-8 p-0 rounded-lg border-amber-200 text-amber-800 hover:bg-amber-50 shrink-0"
+                                          title="Return / Exchange"
+                                          onClick={() => setReturnExchangeOrder(order)}
+                                        >
+                                          <ArrowLeftRight className="h-3.5 w-3.5" />
+                                        </Button>
+                                      ) : (
+                                        <div className="w-8 h-8 shrink-0" />
+                                      )}
+
+                                      {/* Slot 3: Invoice */}
+                                      {order.status !== 'cancelled' ? (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-8 w-8 p-0 rounded-lg shrink-0"
+                                          title="View invoice"
+                                          onClick={() => setInvoiceOrder(order)}
+                                        >
+                                          <FileText className="h-3.5 w-3.5" />
+                                        </Button>
+                                      ) : (
+                                        <div className="w-8 h-8 shrink-0" />
+                                      )}
+
+                                      {/* Slot 4: Delete */}
                                       <Button
                                         size="sm"
                                         variant="outline"
-                                        className="rounded-lg h-8 text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
-                                        disabled={savingOrderId === order.id}
-                                        onClick={() => handleUpdateOrderStatus(order.id, 'cancelled')}
-                                      >
-                                        <X className="h-3.5 w-3.5 mr-1.5" />
-                                        Cancel order
-                                      </Button>
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="rounded-lg h-8 text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
+                                        className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
                                         title="Delete order"
                                         onClick={() => openDeleteDialog('order', order.id)}
                                       >
-                                        <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-                                        Delete
+                                        <Trash2 className="h-3.5 w-3.5" />
                                       </Button>
-                                    </div>
-                                  ) : isRmaPending ? (
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <Button
-                                        size="sm"
-                                        className="rounded-lg h-8 bg-amber-700 hover:bg-amber-800 text-white"
-                                        disabled={savingOrderId === order.id || !pendingRma}
-                                        onClick={() => void handleConfirmReturn(order)}
-                                      >
-                                        {savingOrderId === order.id ? (
-                                          <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
-                                        ) : (
-                                          <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
-                                        )}
-                                        {order.status === 'exchanging'
-                                          ? 'Confirm exchange'
-                                          : 'Confirm return'}
-                                      </Button>
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="rounded-lg h-8"
-                                        disabled={savingOrderId === order.id || !pendingRma}
-                                        onClick={() => void handleCancelReturn(order)}
-                                      >
-                                        Cancel
-                                      </Button>
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="rounded-lg h-8"
-                                        onClick={() => setInvoiceOrder(order)}
-                                      >
-                                        <FileText className="h-3.5 w-3.5 mr-1.5" />
-                                        Invoice
-                                      </Button>
-                                    </div>
-                                  ) : isRmaFinal ? (
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="rounded-lg h-8"
-                                        onClick={() => setInvoiceOrder(order)}
-                                      >
-                                        <FileText className="h-3.5 w-3.5 mr-1.5" />
-                                        Invoice
-                                      </Button>
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="rounded-lg h-8 text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
-                                        onClick={() => openDeleteDialog('order', order.id)}
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-                                        Delete
-                                      </Button>
-                                    </div>
-                                  ) : (
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    {order.paymentMethod === PAYMENT_METHODS.COD &&
-                                      order.paymentStatus !== PAYMENT_STATUS.PAID &&
-                                      order.status === 'delivered' && (
-                                      <Button
-                                        size="sm"
-                                        className="rounded-lg h-8 bg-emerald-700 hover:bg-emerald-800 text-white"
-                                        disabled={savingOrderId === order.id}
-                                        onClick={() => setCashReceivedOrder(order)}
-                                      >
-                                        {savingOrderId === order.id ? (
-                                          <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
-                                        ) : (
-                                          <Banknote className="h-3.5 w-3.5 mr-1.5" />
-                                        )}
-                                        Cash received
-                                      </Button>
-                                    )}
-                                    {order.status === 'delivered' && (
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="rounded-lg h-8 border-amber-300 text-amber-900 hover:bg-amber-50"
-                                        onClick={() => setReturnExchangeOrder(order)}
-                                      >
-                                        <ArrowLeftRight className="h-3.5 w-3.5 mr-1.5" />
-                                        Return / Exchange
-                                      </Button>
-                                    )}
-                                    {order.status !== 'cancelled' && (
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="rounded-lg h-8"
-                                        onClick={() => setInvoiceOrder(order)}
-                                      >
-                                        <FileText className="h-3.5 w-3.5 mr-1.5" />
-                                        Invoice
-                                      </Button>
-                                    )}
-                                  </div>
-                                  )}
-                                </div>
-                                {isPending && (
-                                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
-                                    Confirm this order to mark as processing, or cancel if requested by the customer.
-                                  </p>
-                                )}
-                                {isRmaPending && (
-                                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                                    {order.status === 'exchanging'
-                                      ? 'Exchange pending — confirm to update stock (restore returned variant and deduct the new one).'
-                                      : 'Return pending — confirm when goods are received to restock inventory.'}
-                                  </p>
-                                )}
-                                {isRmaFinal && (
-                                  <p className="text-xs text-violet-800 bg-violet-50 border border-violet-100 rounded-lg px-3 py-2">
-                                    This order is closed after return/exchange. Only invoice and delete are available.
-                                  </p>
-                                )}
-                                <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-                                  <div className="grid grid-cols-[1fr_88px_72px_64px_88px] gap-2 px-3 py-2 bg-slate-50 text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                                    <span>Product</span>
-                                    <span>Color</span>
-                                    <span>Size</span>
-                                    <span className="text-right">Qty</span>
-                                    <span className="text-right">Total</span>
-                                  </div>
-                                {order.items.map((item) => {
-                                  const color = resolveOrderItemColor(null, item.productName)
-                                  const size = resolveOrderItemSize(null, item.productName)
-                                  const itemImg = resolveOrderItemImage(item, products)
-                                  return (
-                                  <div
-                                    key={item.id}
-                                    className="grid grid-cols-[1fr_88px_72px_64px_88px] gap-2 px-3 py-2 text-sm border-t border-slate-100 items-center"
-                                  >
-                                    <div className="flex items-center gap-2.5 min-w-0">
-                                      <div
-                                        className={`${productThumbClass} w-8 h-8 rounded-md border border-slate-200 shrink-0 bg-slate-50 overflow-hidden`}
-                                      >
-                                        {itemImg ? (
-                                          <img
-                                            src={itemImg}
-                                            alt={item.productName}
-                                            className="absolute inset-0 h-full w-full object-cover"
-                                          />
-                                        ) : (
-                                          <div className="flex h-full w-full items-center justify-center text-slate-300">
-                                            <Package className="h-3.5 w-3.5" />
-                                          </div>
-                                        )}
-                                      </div>
-                                      <span className="text-slate-700 line-clamp-2">
-                                        {orderItemBaseName(item.productName)}
-                                      </span>
-                                    </div>
-                                    <span className="text-slate-600">
-                                      {color || '—'}
-                                    </span>
-                                    <span className="text-slate-600">
-                                      {size || '—'}
-                                    </span>
-                                    <span className="text-slate-600 text-right tabular-nums">
-                                      {item.quantity}
-                                    </span>
-                                    <span className="font-medium text-slate-900 text-right tabular-nums">
-                                      {currencySymbol}{(item.price * item.quantity).toLocaleString()}
-                                    </span>
-                                  </div>
-                                  )
-                                })}
-                                </div>
-                                {(order.shippingAddress || order.city) && (
-                                  <>
-                                    <Separator />
-                                    <div className="text-sm text-slate-600">
-                                      <p className="text-xs uppercase tracking-wider text-slate-400 mb-1">
-                                        Shipping
-                                      </p>
-                                      <p>
-                                        {[
-                                          order.shippingAddress,
-                                          [order.city, order.state].filter(Boolean).join(', '),
-                                          order.zipCode,
-                                        ]
-                                          .filter(Boolean)
-                                          .join(' · ')}
-                                      </p>
                                     </div>
                                   </>
                                 )}
-                                <Separator />
-                                <div className="text-sm text-slate-600 space-y-1">
-                                  <p className="text-xs uppercase tracking-wider text-slate-400">
-                                    Payment
-                                  </p>
-                                  <p>
-                                    <span className="font-medium text-slate-800">
-                                      {paymentMethodLabel(order.paymentMethod)}
-                                    </span>
-                                    {' · '}
-                                    {paymentStatusLabel(order.paymentStatus)}
-                                  </p>
-                                  {order.paymentStatus === 'paid' ? (
-                                    <p className="text-xs text-emerald-600">
-                                      Fully paid
-                                      {order.paidAt
-                                        ? ` · ${new Date(order.paidAt).toLocaleString()}`
-                                        : ''}
-                                    </p>
-                                  ) : (
-                                    <p className="text-xs text-orange-600 font-medium">
-                                      Balance due: {currencySymbol}
-                                      {order.totalAmount.toLocaleString()}
-                                      {order.paymentMethod === PAYMENT_METHODS.COD
-                                        ? ' · collect when delivered'
-                                        : ''}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                          {expandedOrder === order.id && (
+                            <TableRow className="hover:bg-transparent cursor-default">
+                              <TableCell colSpan={orderColSpan} className="bg-slate-50/50 px-8 py-4 cursor-default">
+                                <div className="space-y-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-3">
+                                    <p className="text-sm font-medium text-slate-700">Order Items</p>
+                                    {isPending ? (
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <Button
+                                          size="sm"
+                                          className="rounded-lg h-8 bg-emerald-700 hover:bg-emerald-800 text-white"
+                                          disabled={savingOrderId === order.id}
+                                          onClick={() => setConfirmOrder(order)}
+                                        >
+                                          {savingOrderId === order.id ? (
+                                            <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                                          ) : (
+                                            <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                                          )}
+                                          Confirm order
+                                        </Button>
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="rounded-lg h-8 text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
+                                          disabled={savingOrderId === order.id}
+                                          onClick={() => handleUpdateOrderStatus(order.id, 'cancelled')}
+                                        >
+                                          <X className="h-3.5 w-3.5 mr-1.5" />
+                                          Cancel order
+                                        </Button>
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="rounded-lg h-8 text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
+                                          title="Delete order"
+                                          onClick={() => openDeleteDialog('order', order.id)}
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5 mr-1.5" />
+                                          Delete
+                                        </Button>
+                                      </div>
+                                    ) : isRmaPending ? (
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <Button
+                                          size="sm"
+                                          className="rounded-lg h-8 bg-amber-700 hover:bg-amber-800 text-white"
+                                          disabled={savingOrderId === order.id || !pendingRma}
+                                          onClick={() => void handleConfirmReturn(order)}
+                                        >
+                                          {savingOrderId === order.id ? (
+                                            <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                                          ) : (
+                                            <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                                          )}
+                                          {order.status === 'exchanging'
+                                            ? 'Confirm exchange'
+                                            : 'Confirm return'}
+                                        </Button>
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="rounded-lg h-8"
+                                          disabled={savingOrderId === order.id || !pendingRma}
+                                          onClick={() => void handleCancelReturn(order)}
+                                        >
+                                          Cancel
+                                        </Button>
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="rounded-lg h-8"
+                                          onClick={() => setInvoiceOrder(order)}
+                                        >
+                                          <FileText className="h-3.5 w-3.5 mr-1.5" />
+                                          Invoice
+                                        </Button>
+                                      </div>
+                                    ) : isRmaFinal ? (
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="rounded-lg h-8"
+                                          onClick={() => setInvoiceOrder(order)}
+                                        >
+                                          <FileText className="h-3.5 w-3.5 mr-1.5" />
+                                          Invoice
+                                        </Button>
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="rounded-lg h-8 text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
+                                          onClick={() => openDeleteDialog('order', order.id)}
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5 mr-1.5" />
+                                          Delete
+                                        </Button>
+                                      </div>
+                                    ) : (
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {order.paymentMethod === PAYMENT_METHODS.COD &&
+                                          order.paymentStatus !== PAYMENT_STATUS.PAID &&
+                                          order.status === 'delivered' && (
+                                            <Button
+                                              size="sm"
+                                              className="rounded-lg h-8 bg-emerald-700 hover:bg-emerald-800 text-white"
+                                              disabled={savingOrderId === order.id}
+                                              onClick={() => setCashReceivedOrder(order)}
+                                            >
+                                              {savingOrderId === order.id ? (
+                                                <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                                              ) : (
+                                                <Banknote className="h-3.5 w-3.5 mr-1.5" />
+                                              )}
+                                              Cash received
+                                            </Button>
+                                          )}
+                                        {order.status === 'delivered' && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="rounded-lg h-8 border-amber-300 text-amber-900 hover:bg-amber-50"
+                                            onClick={() => setReturnExchangeOrder(order)}
+                                          >
+                                            <ArrowLeftRight className="h-3.5 w-3.5 mr-1.5" />
+                                            Return / Exchange
+                                          </Button>
+                                        )}
+                                        {order.status !== 'cancelled' && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="rounded-lg h-8"
+                                            onClick={() => setInvoiceOrder(order)}
+                                          >
+                                            <FileText className="h-3.5 w-3.5 mr-1.5" />
+                                            Invoice
+                                          </Button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                  {isPending && (
+                                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
+                                      Confirm this order to mark as processing, or cancel if requested by the customer.
                                     </p>
                                   )}
-                                  {order.transactionId ? (
-                                    <p className="font-mono text-xs text-slate-500">
-                                      Tran ID: {order.transactionId}
+                                  {isRmaPending && (
+                                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                                      {order.status === 'exchanging'
+                                        ? 'Exchange pending — confirm to update stock (restore returned variant and deduct the new one).'
+                                        : 'Return pending — confirm when goods are received to restock inventory.'}
                                     </p>
-                                  ) : null}
-                                  {order.sslBankTranId ? (
-                                    <p className="font-mono text-xs text-slate-500">
-                                      Bank tran: {order.sslBankTranId}
+                                  )}
+                                  {isRmaFinal && (
+                                    <p className="text-xs text-violet-800 bg-violet-50 border border-violet-100 rounded-lg px-3 py-2">
+                                      This order is closed after return/exchange. Only invoice and delete are available.
                                     </p>
-                                  ) : null}
-                                  {order.sslCardType ? (
-                                    <p className="text-xs text-slate-500">Via: {order.sslCardType}</p>
-                                  ) : null}
-                                </div>
-                                {(order.returns?.length ?? 0) > 0 && (
-                                  <>
-                                    <Separator />
-                                    <div className="space-y-3">
-                                      <p className="text-xs uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                                        <ArrowLeftRight className="h-3.5 w-3.5" />
-                                        Return / Exchange
-                                      </p>
-                                      {order.returns!.map((rma) => (
+                                  )}
+                                  <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                                    <div className="grid grid-cols-[1fr_88px_72px_88px_64px_88px] gap-2 px-3 py-2 bg-slate-50 text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                                      <span>Product</span>
+                                      <span>Color</span>
+                                      <span>Size</span>
+                                      <span>Article No</span>
+                                      <span className="text-right">Qty</span>
+                                      <span className="text-right">Total</span>
+                                    </div>
+                                    {order.items.map((item) => {
+                                      const color = resolveOrderItemColor(null, item.productName)
+                                      const size = resolveOrderItemSize(null, item.productName)
+                                      const itemImg = resolveOrderItemImage(item, products)
+                                      const itemArticle = resolveOrderItemArticleNumber(item, products)
+                                      return (
                                         <div
-                                          key={rma.id}
-                                          className="rounded-lg border border-amber-200/80 bg-amber-50/40 px-3 py-3 space-y-2.5"
+                                          key={item.id}
+                                          className="grid grid-cols-[1fr_88px_72px_88px_64px_88px] gap-2 px-3 py-2 text-sm border-t border-slate-100 items-center"
                                         >
-                                          <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <div className="flex flex-wrap items-center gap-1.5">
-                                              <Badge
-                                                className={
-                                                  rma.type === 'exchange'
-                                                    ? 'bg-amber-100 text-amber-900 hover:bg-amber-100'
-                                                    : 'bg-violet-100 text-violet-800 hover:bg-violet-100'
-                                                }
-                                              >
-                                                {rma.type === 'exchange' ? 'Exchange' : 'Return'}
-                                              </Badge>
-                                              {rma.status === 'pending' ? (
-                                                <Badge className="bg-yellow-100 text-yellow-800 hover:bg-yellow-100">
-                                                  Awaiting confirm
-                                                </Badge>
-                                              ) : rma.status === 'cancelled' ? (
-                                                <Badge variant="outline" className="text-slate-500">
-                                                  Cancelled
-                                                </Badge>
+                                          <div className="flex items-center gap-2.5 min-w-0">
+                                            <div
+                                              className={`${productThumbClass} w-8 h-8 rounded-md border border-slate-200 shrink-0 bg-slate-50 overflow-hidden`}
+                                            >
+                                              {itemImg ? (
+                                                <img
+                                                  src={itemImg}
+                                                  alt={item.productName}
+                                                  className="absolute inset-0 h-full w-full object-cover"
+                                                />
                                               ) : (
-                                                <Badge
-                                                  variant="outline"
-                                                  className="border-emerald-200 text-emerald-700 bg-emerald-50"
-                                                >
-                                                  Confirmed
-                                                </Badge>
+                                                <div className="flex h-full w-full items-center justify-center text-slate-300">
+                                                  <Package className="h-3.5 w-3.5" />
+                                                </div>
                                               )}
-                                              {rma.reason ? (
-                                                <span className="text-xs text-slate-600">
-                                                  {rma.reason}
-                                                </span>
-                                              ) : null}
                                             </div>
-                                            <span className="text-[11px] text-slate-500">
-                                              {new Date(rma.createdAt).toLocaleString()}
+                                            <span className="text-slate-700 line-clamp-2">
+                                              {orderItemBaseName(item.productName)}
                                             </span>
                                           </div>
+                                          <span className="text-slate-600">
+                                            {color || '—'}
+                                          </span>
+                                          <span className="text-slate-600">
+                                            {size || '—'}
+                                          </span>
+                                          <span className="font-mono text-xs text-slate-700">
+                                            {itemArticle ? (
+                                              <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 border border-slate-200">
+                                                {itemArticle}
+                                              </span>
+                                            ) : (
+                                              <span className="text-slate-400">—</span>
+                                            )}
+                                          </span>
+                                          <span className="text-slate-600 text-right tabular-nums">
+                                            {item.quantity}
+                                          </span>
+                                          <span className="font-medium text-slate-900 text-right tabular-nums">
+                                            {currencySymbol}{(item.price * item.quantity).toLocaleString()}
+                                          </span>
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                  {(order.shippingAddress || order.city) && (
+                                    <>
+                                      <Separator />
+                                      <div className="text-sm text-slate-600">
+                                        <p className="text-xs uppercase tracking-wider text-slate-400 mb-1">
+                                          Shipping
+                                        </p>
+                                        <p>
+                                          {[
+                                            order.shippingAddress,
+                                            [order.city, order.state].filter(Boolean).join(', '),
+                                            order.zipCode,
+                                          ]
+                                            .filter(Boolean)
+                                            .join(' · ')}
+                                        </p>
+                                      </div>
+                                    </>
+                                  )}
+                                  <Separator />
+                                  <div className="text-sm text-slate-600 space-y-1">
+                                    <p className="text-xs uppercase tracking-wider text-slate-400">
+                                      Payment
+                                    </p>
+                                    <p>
+                                      <span className="font-medium text-slate-800">
+                                        {paymentMethodLabel(order.paymentMethod)}
+                                      </span>
+                                      {' · '}
+                                      {paymentStatusLabel(order.paymentStatus)}
+                                    </p>
+                                    {order.paymentStatus === 'paid' ? (
+                                      <p className="text-xs text-emerald-600">
+                                        Fully paid
+                                        {order.paidAt
+                                          ? ` · ${new Date(order.paidAt).toLocaleString()}`
+                                          : ''}
+                                      </p>
+                                    ) : (
+                                      <p className="text-xs text-orange-600 font-medium">
+                                        Balance due: {currencySymbol}
+                                        {order.totalAmount.toLocaleString()}
+                                        {order.paymentMethod === PAYMENT_METHODS.COD
+                                          ? ' · collect when delivered'
+                                          : ''}
+                                      </p>
+                                    )}
+                                    {order.transactionId ? (
+                                      <p className="font-mono text-xs text-slate-500">
+                                        Tran ID: {order.transactionId}
+                                      </p>
+                                    ) : null}
+                                    {order.sslBankTranId ? (
+                                      <p className="font-mono text-xs text-slate-500">
+                                        Bank tran: {order.sslBankTranId}
+                                      </p>
+                                    ) : null}
+                                    {order.sslCardType ? (
+                                      <p className="text-xs text-slate-500">Via: {order.sslCardType}</p>
+                                    ) : null}
+                                  </div>
+                                  {(order.returns?.length ?? 0) > 0 && (
+                                    <>
+                                      <Separator />
+                                      <div className="space-y-3">
+                                        <p className="text-xs uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                                          <ArrowLeftRight className="h-3.5 w-3.5" />
+                                          Return / Exchange
+                                        </p>
+                                        {order.returns!.map((rma) => (
+                                          <div
+                                            key={rma.id}
+                                            className="rounded-lg border border-amber-200/80 bg-amber-50/40 px-3 py-3 space-y-2.5"
+                                          >
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <Badge
+                                                  className={
+                                                    rma.type === 'exchange'
+                                                      ? 'bg-amber-100 text-amber-900 hover:bg-amber-100'
+                                                      : 'bg-violet-100 text-violet-800 hover:bg-violet-100'
+                                                  }
+                                                >
+                                                  {rma.type === 'exchange' ? 'Exchange' : 'Return'}
+                                                </Badge>
+                                                {rma.status === 'pending' ? (
+                                                  <Badge className="bg-yellow-100 text-yellow-800 hover:bg-yellow-100">
+                                                    Awaiting confirm
+                                                  </Badge>
+                                                ) : rma.status === 'cancelled' ? (
+                                                  <Badge variant="outline" className="text-slate-500">
+                                                    Cancelled
+                                                  </Badge>
+                                                ) : (
+                                                  <Badge
+                                                    variant="outline"
+                                                    className="border-emerald-200 text-emerald-700 bg-emerald-50"
+                                                  >
+                                                    Confirmed
+                                                  </Badge>
+                                                )}
+                                                {rma.reason ? (
+                                                  <span className="text-xs text-slate-600">
+                                                    {rma.reason}
+                                                  </span>
+                                                ) : null}
+                                              </div>
+                                              <span className="text-[11px] text-slate-500">
+                                                {new Date(rma.createdAt).toLocaleString()}
+                                              </span>
+                                            </div>
 
-                                          <div className="space-y-2">
-                                            {rma.items.map((line) => {
-                                              const fromColor = resolveOrderItemColor(
-                                                null,
-                                                line.productName
-                                              )
-                                              const fromSize = resolveOrderItemSize(
-                                                null,
-                                                line.productName
-                                              )
-                                              const toName =
-                                                line.exchangeProductName ||
-                                                (line.exchangeColor || line.exchangeSize
-                                                  ? [
+                                            <div className="space-y-2">
+                                              {rma.items.map((line) => {
+                                                const fromColor = resolveOrderItemColor(
+                                                  null,
+                                                  line.productName
+                                                )
+                                                const fromSize = resolveOrderItemSize(
+                                                  null,
+                                                  line.productName
+                                                )
+                                                const toName =
+                                                  line.exchangeProductName ||
+                                                  (line.exchangeColor || line.exchangeSize
+                                                    ? [
                                                       orderItemBaseName(line.productName),
                                                       [line.exchangeColor, line.exchangeSize]
                                                         .filter(Boolean)
@@ -4958,30 +5450,79 @@ export function AdminDashboard() {
                                                     ]
                                                       .filter(Boolean)
                                                       .join(' — ')
-                                                  : null)
-                                              const toColor =
-                                                line.exchangeColor ||
-                                                (toName
-                                                  ? resolveOrderItemColor(null, toName)
-                                                  : '')
-                                              const toSize =
-                                                line.exchangeSize ||
-                                                (toName
-                                                  ? resolveOrderItemSize(null, toName)
-                                                  : '')
-                                              const isExchange =
-                                                rma.type === 'exchange' && !!toName
+                                                    : null)
+                                                const toColor =
+                                                  line.exchangeColor ||
+                                                  (toName
+                                                    ? resolveOrderItemColor(null, toName)
+                                                    : '')
+                                                const toSize =
+                                                  line.exchangeSize ||
+                                                  (toName
+                                                    ? resolveOrderItemSize(null, toName)
+                                                    : '')
+                                                const isExchange =
+                                                  rma.type === 'exchange' && !!toName
 
-                                              return (
-                                                <div
-                                                  key={line.id}
-                                                  className="rounded-md border border-slate-200 bg-white px-3 py-2.5"
-                                                >
-                                                  {isExchange ? (
-                                                    <div className="grid gap-2 sm:grid-cols-[1fr_auto_1fr] sm:items-start">
+                                                return (
+                                                  <div
+                                                    key={line.id}
+                                                    className="rounded-md border border-slate-200 bg-white px-3 py-2.5"
+                                                  >
+                                                    {isExchange ? (
+                                                      <div className="grid gap-2 sm:grid-cols-[1fr_auto_1fr] sm:items-start">
+                                                        <div>
+                                                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 mb-1">
+                                                            From
+                                                          </p>
+                                                          <p className="text-sm font-medium text-slate-800">
+                                                            {orderItemBaseName(line.productName)}
+                                                          </p>
+                                                          <p className="text-xs text-slate-500 mt-0.5">
+                                                            {[
+                                                              fromColor && `Color: ${fromColor}`,
+                                                              fromSize && `Size: ${fromSize}`,
+                                                              `Qty: ${line.quantity}`,
+                                                              typeof line.unitPrice === 'number' &&
+                                                              `${currencySymbol}${Math.round(line.unitPrice).toLocaleString()}`,
+                                                            ]
+                                                              .filter(Boolean)
+                                                              .join(' · ')}
+                                                          </p>
+                                                        </div>
+                                                        <div className="hidden sm:flex items-center justify-center pt-5 text-amber-700">
+                                                          <ArrowLeftRight className="h-4 w-4" />
+                                                        </div>
+                                                        <div>
+                                                          <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-700 mb-1">
+                                                            To
+                                                          </p>
+                                                          <p className="text-sm font-medium text-slate-800">
+                                                            {orderItemBaseName(toName!)}
+                                                          </p>
+                                                          <p className="text-xs text-slate-500 mt-0.5">
+                                                            {[
+                                                              toColor && `Color: ${toColor}`,
+                                                              toSize && `Size: ${toSize}`,
+                                                              `Qty: ${line.quantity}`,
+                                                              typeof (line.exchangeUnitPrice ??
+                                                                line.unitPrice) === 'number' &&
+                                                              `${currencySymbol}${Math.round(
+                                                                Number(
+                                                                  line.exchangeUnitPrice ??
+                                                                  line.unitPrice
+                                                                )
+                                                              ).toLocaleString()}`,
+                                                            ]
+                                                              .filter(Boolean)
+                                                              .join(' · ')}
+                                                          </p>
+                                                        </div>
+                                                      </div>
+                                                    ) : (
                                                       <div>
-                                                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 mb-1">
-                                                          From
+                                                        <p className="text-[10px] font-semibold uppercase tracking-wide text-violet-700 mb-1">
+                                                          Returned
                                                         </p>
                                                         <p className="text-sm font-medium text-slate-800">
                                                           {orderItemBaseName(line.productName)}
@@ -4992,113 +5533,64 @@ export function AdminDashboard() {
                                                             fromSize && `Size: ${fromSize}`,
                                                             `Qty: ${line.quantity}`,
                                                             typeof line.unitPrice === 'number' &&
-                                                              `${currencySymbol}${Math.round(line.unitPrice).toLocaleString()}`,
-                                                          ]
-                                                            .filter(Boolean)
-                                                            .join(' · ')}
-                                                        </p>
-                                                      </div>
-                                                      <div className="hidden sm:flex items-center justify-center pt-5 text-amber-700">
-                                                        <ArrowLeftRight className="h-4 w-4" />
-                                                      </div>
-                                                      <div>
-                                                        <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-700 mb-1">
-                                                          To
-                                                        </p>
-                                                        <p className="text-sm font-medium text-slate-800">
-                                                          {orderItemBaseName(toName!)}
-                                                        </p>
-                                                        <p className="text-xs text-slate-500 mt-0.5">
-                                                          {[
-                                                            toColor && `Color: ${toColor}`,
-                                                            toSize && `Size: ${toSize}`,
-                                                            `Qty: ${line.quantity}`,
-                                                            typeof (line.exchangeUnitPrice ??
-                                                              line.unitPrice) === 'number' &&
-                                                              `${currencySymbol}${Math.round(
-                                                                Number(
-                                                                  line.exchangeUnitPrice ??
-                                                                    line.unitPrice
-                                                                )
-                                                              ).toLocaleString()}`,
-                                                          ]
-                                                            .filter(Boolean)
-                                                            .join(' · ')}
-                                                        </p>
-                                                      </div>
-                                                    </div>
-                                                  ) : (
-                                                    <div>
-                                                      <p className="text-[10px] font-semibold uppercase tracking-wide text-violet-700 mb-1">
-                                                        Returned
-                                                      </p>
-                                                      <p className="text-sm font-medium text-slate-800">
-                                                        {orderItemBaseName(line.productName)}
-                                                      </p>
-                                                      <p className="text-xs text-slate-500 mt-0.5">
-                                                        {[
-                                                          fromColor && `Color: ${fromColor}`,
-                                                          fromSize && `Size: ${fromSize}`,
-                                                          `Qty: ${line.quantity}`,
-                                                          typeof line.unitPrice === 'number' &&
                                                             `${currencySymbol}${Math.round(line.unitPrice).toLocaleString()}`,
-                                                        ]
-                                                          .filter(Boolean)
-                                                          .join(' · ')}
-                                                      </p>
-                                                    </div>
-                                                  )}
-                                                </div>
-                                              )
-                                            })}
-                                          </div>
-
-                                          {rma.notes ? (
-                                            <div className="rounded-md bg-white/80 border border-slate-200 px-3 py-2">
-                                              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 mb-0.5">
-                                                Notes
-                                              </p>
-                                              <p className="text-sm text-slate-700 whitespace-pre-wrap">
-                                                {rma.notes}
-                                              </p>
+                                                          ]
+                                                            .filter(Boolean)
+                                                            .join(' · ')}
+                                                        </p>
+                                                      </div>
+                                                    )}
+                                                  </div>
+                                                )
+                                              })}
                                             </div>
-                                          ) : null}
 
-                                          {(Math.abs(rma.refundAmount) > 0.009 ||
-                                            rma.restocked !== undefined) && (
-                                            <p className="text-[11px] text-slate-500">
-                                              {[
-                                                rma.type === 'exchange' &&
-                                                Math.abs(rma.refundAmount) > 0.009
-                                                  ? rma.refundAmount > 0
-                                                    ? `Price adjustment: +${currencySymbol}${Math.round(rma.refundAmount).toLocaleString()}`
-                                                    : `Price adjustment: ${currencySymbol}${Math.round(rma.refundAmount).toLocaleString()}`
-                                                  : rma.type !== 'exchange' &&
-                                                      rma.refundAmount > 0
-                                                    ? `Refund: ${currencySymbol}${Math.round(rma.refundAmount).toLocaleString()}`
-                                                    : null,
-                                                rma.restocked === true && 'Restocked',
-                                                rma.restocked === false && 'Not restocked',
-                                              ]
-                                                .filter(Boolean)
-                                                .join(' · ')}
-                                            </p>
-                                          )}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </>
-                                )}
-                                <Separator />
-                                <div className="flex items-center justify-between text-sm font-semibold">
-                                  <span>Total</span>
-                                  <span>{currencySymbol}{order.totalAmount.toLocaleString()}</span>
+                                            {rma.notes ? (
+                                              <div className="rounded-md bg-white/80 border border-slate-200 px-3 py-2">
+                                                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 mb-0.5">
+                                                  Notes
+                                                </p>
+                                                <p className="text-sm text-slate-700 whitespace-pre-wrap">
+                                                  {rma.notes}
+                                                </p>
+                                              </div>
+                                            ) : null}
+
+                                            {(Math.abs(rma.refundAmount) > 0.009 ||
+                                              rma.restocked !== undefined) && (
+                                                <p className="text-[11px] text-slate-500">
+                                                  {[
+                                                    rma.type === 'exchange' &&
+                                                      Math.abs(rma.refundAmount) > 0.009
+                                                      ? rma.refundAmount > 0
+                                                        ? `Price adjustment: +${currencySymbol}${Math.round(rma.refundAmount).toLocaleString()}`
+                                                        : `Price adjustment: ${currencySymbol}${Math.round(rma.refundAmount).toLocaleString()}`
+                                                      : rma.type !== 'exchange' &&
+                                                        rma.refundAmount > 0
+                                                        ? `Refund: ${currencySymbol}${Math.round(rma.refundAmount).toLocaleString()}`
+                                                        : null,
+                                                    rma.restocked === true && 'Restocked',
+                                                    rma.restocked === false && 'Not restocked',
+                                                  ]
+                                                    .filter(Boolean)
+                                                    .join(' · ')}
+                                                </p>
+                                              )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </>
+                                  )}
+                                  <Separator />
+                                  <div className="flex items-center justify-between text-sm font-semibold">
+                                    <span>Total</span>
+                                    <span>{currencySymbol}{order.totalAmount.toLocaleString()}</span>
+                                  </div>
                                 </div>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        )}
-                      </Fragment>
+                              </TableCell>
+                            </TableRow>
+                          )}
+                        </Fragment>
                       )
                     })
                   )}
@@ -5763,9 +6255,8 @@ export function AdminDashboard() {
         </div>
 
         <Card
-          className={`rounded-xl border-slate-200 ${
-            maintenance.enabled ? 'border-amber-300 bg-amber-50/40' : ''
-          }`}
+          className={`rounded-xl border-slate-200 ${maintenance.enabled ? 'border-amber-300 bg-amber-50/40' : ''
+            }`}
         >
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2">
@@ -5796,9 +6287,8 @@ export function AdminDashboard() {
                   }}
                 />
                 <span
-                  className={`text-sm font-semibold ${
-                    maintenance.enabled ? 'text-amber-700' : 'text-emerald-700'
-                  }`}
+                  className={`text-sm font-semibold ${maintenance.enabled ? 'text-amber-700' : 'text-emerald-700'
+                    }`}
                 >
                   {maintenance.enabled ? 'ON' : 'OFF'}
                 </span>
@@ -6108,11 +6598,10 @@ export function AdminDashboard() {
                       key={preset.id}
                       type="button"
                       onClick={() => void handleSelectWhatsappIcon(preset.id)}
-                      className={`flex flex-col items-center gap-2 rounded-xl border p-3 transition ${
-                        selected
-                          ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-200'
-                          : 'border-slate-200 hover:border-slate-300 bg-white'
-                      }`}
+                      className={`flex flex-col items-center gap-2 rounded-xl border p-3 transition ${selected
+                        ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-200'
+                        : 'border-slate-200 hover:border-slate-300 bg-white'
+                        }`}
                     >
                       <WhatsAppIconButton iconId={preset.id} size="sm" />
                       <span className="text-xs font-medium text-slate-700">{preset.label}</span>
@@ -6125,11 +6614,10 @@ export function AdminDashboard() {
                     if (whatsappIconUrl) void handleSelectWhatsappIcon('custom')
                   }}
                   disabled={!whatsappIconUrl}
-                  className={`flex flex-col items-center gap-2 rounded-xl border p-3 transition ${
-                    whatsappIconId === 'custom'
-                      ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-200'
-                      : 'border-slate-200 hover:border-slate-300 bg-white disabled:opacity-50'
-                  }`}
+                  className={`flex flex-col items-center gap-2 rounded-xl border p-3 transition ${whatsappIconId === 'custom'
+                    ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-200'
+                    : 'border-slate-200 hover:border-slate-300 bg-white disabled:opacity-50'
+                    }`}
                 >
                   {whatsappIconUrl ? (
                     <WhatsAppIconButton iconId="custom" iconUrl={whatsappIconUrl} size="sm" />

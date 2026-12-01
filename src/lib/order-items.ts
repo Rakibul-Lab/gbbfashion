@@ -156,3 +156,84 @@ export function resolveOrderItemImage(
 
   return product.image?.trim() || product.secondaryImage?.trim() || ''
 }
+
+export type ProductVariantLookup = {
+  id: string
+  name?: string
+  image?: string
+  secondaryImage?: string | null
+  galleryImages?: string | null
+  colors?: string | null
+}
+
+/**
+ * Resolves the admin article number / SKU for an order item based on its size and color.
+ * Returns null if not configured or not found.
+ */
+export function resolveOrderItemArticleNumber(
+  item: { productId?: string | null; productName: string; color?: string | null; size?: string | null },
+  products: ProductVariantLookup[],
+): string | null {
+  const color = resolveOrderItemColor(item.color, item.productName)
+  const size = resolveOrderItemSize(item.size, item.productName)
+  const baseName = orderItemBaseName(item.productName).trim().toLowerCase()
+
+  const product =
+    (item.productId ? products.find((p) => p.id === item.productId) : null) ||
+    products.find(
+      (p) =>
+        (p.name && p.name.trim().toLowerCase() === baseName) ||
+        (p.name && baseName.includes(p.name.trim().toLowerCase())) ||
+        (p.name && p.name.trim().toLowerCase().includes(baseName))
+    )
+
+  if (!product) return null
+
+  try {
+    const variants = resolveProductColorVariants({
+      image: product.image || '',
+      secondaryImage: product.secondaryImage,
+      galleryImages: product.galleryImages,
+      colors: product.colors,
+    })
+
+    if (variants.length === 0) return null
+
+    // Target variant by color, or fallback to first variant
+    let targetVariant = variants[0]
+    if (color) {
+      const colorLower = color.trim().toLowerCase()
+      const cleanColor = colorLower.replace(/\s*\(.*?\)\s*/g, '').trim()
+      const matched =
+        variants.find((v) => v.name && v.name.trim().toLowerCase() === colorLower) ||
+        variants.find((v) => v.name && v.name.trim().toLowerCase() === cleanColor) ||
+        variants.find(
+          (v) =>
+            v.name &&
+            (cleanColor.includes(v.name.trim().toLowerCase()) ||
+              v.name.trim().toLowerCase().includes(cleanColor))
+        )
+      if (matched) targetVariant = matched
+    }
+
+    if (!targetVariant.sizes || targetVariant.sizes.length === 0) return null
+
+    // If size specified, find matching size row
+    if (size) {
+      const sizeKey = size.trim().toLowerCase()
+      const matchedSize = targetVariant.sizes.find(
+        (s) => s.label.trim().toLowerCase() === sizeKey
+      )
+      if (matchedSize?.articleNumber?.trim()) {
+        return matchedSize.articleNumber.trim()
+      }
+    } else if (targetVariant.sizes.length === 1 && targetVariant.sizes[0].articleNumber?.trim()) {
+      return targetVariant.sizes[0].articleNumber.trim()
+    }
+  } catch {
+    // ignore lookup errors
+  }
+
+  return null
+}
+

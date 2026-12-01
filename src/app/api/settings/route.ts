@@ -11,7 +11,7 @@ import {
 import { mergeSectionMedia } from '@/lib/section-media'
 import { normalizeInvoiceEmailSettings, type InvoiceEmailSettings } from '@/lib/invoice-email-settings'
 import { normalizeMaintenanceSettings, type MaintenanceSettings } from '@/lib/maintenance-settings'
-import { normalizeBagTheVibeContent } from '@/lib/site-settings-client'
+import { normalizeBagTheVibeContent, normalizeHeroBento } from '@/lib/site-settings-client'
 
 export async function GET() {
   try {
@@ -91,6 +91,9 @@ export async function PUT(request: NextRequest) {
     }
     if (body.bagTheVibe && typeof body.bagTheVibe === 'object') {
       patch.bagTheVibe = normalizeBagTheVibeContent(body.bagTheVibe)
+    }
+    if (body.heroBento && typeof body.heroBento === 'object') {
+      patch.heroBento = normalizeHeroBento(body.heroBento)
     }
     if (body.invoiceEmail && typeof body.invoiceEmail === 'object') {
       patch.invoiceEmail = normalizeInvoiceEmailSettings(

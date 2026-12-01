@@ -9,6 +9,7 @@ import {
   type SectionMediaMap,
   type SectionMediaSlot,
 } from '@/lib/section-media'
+import { getCachedProducts, getCachedSettings } from '@/lib/client-data-cache'
 
 export const SECTION_MEDIA_UPDATED_EVENT = 'site-section-media-updated'
 
@@ -20,10 +21,12 @@ export function broadcastSectionMedia(detail: SectionMediaMap) {
 
 async function fetchFrontProductImages(): Promise<string[]> {
   try {
-    const res = await fetch('/api/products', { cache: 'no-store' })
-    if (!res.ok) return []
-    const products = await res.json()
-    if (!Array.isArray(products)) return []
+    const products = await getCachedProducts<{
+      image?: string | null
+      isFeatured?: boolean | null
+      isPrimeDrop?: boolean | null
+      isNewArrival?: boolean | null
+    }>()
     return collectFrontProductImages(products)
   } catch {
     return []
@@ -43,8 +46,7 @@ export function useSectionMedia() {
     let cancelled = false
 
     Promise.all([
-      fetch('/api/settings', { cache: 'no-store' })
-        .then((res) => res.json())
+      getCachedSettings()
         .then((data) => (data?.sectionMedia as SectionMediaMap | undefined) ?? null)
         .catch(() => null),
       fetchFrontProductImages(),

@@ -50,7 +50,40 @@ export async function PUT(
       status?: string
       paymentStatus?: string
       paidAt?: Date | null
+      customerName?: string
+      customerEmail?: string
+      customerPhone?: string
+      shippingAddress?: string
+      city?: string
+      state?: string
+      zipCode?: string
+      totalAmount?: number
     } = {}
+
+    if (typeof body.customerName === 'string' && body.customerName.trim()) {
+      data.customerName = body.customerName.trim()
+    }
+    if (typeof body.customerEmail === 'string' && body.customerEmail.trim()) {
+      data.customerEmail = body.customerEmail.trim().toLowerCase()
+    }
+    if (typeof body.customerPhone === 'string' && body.customerPhone.trim()) {
+      data.customerPhone = body.customerPhone.trim()
+    }
+    if (typeof body.shippingAddress === 'string') {
+      data.shippingAddress = body.shippingAddress.trim()
+    }
+    if (typeof body.city === 'string') {
+      data.city = body.city.trim()
+    }
+    if (typeof body.state === 'string') {
+      data.state = body.state.trim()
+    }
+    if (typeof body.zipCode === 'string') {
+      data.zipCode = body.zipCode.trim()
+    }
+    if (typeof body.totalAmount === 'number' && Number.isFinite(body.totalAmount) && body.totalAmount >= 0) {
+      data.totalAmount = Math.round(body.totalAmount * 100) / 100
+    }
 
     const nextStatus =
       typeof body.status === 'string' && body.status !== existing.status

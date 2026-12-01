@@ -26,7 +26,6 @@ import {
   ChevronDown,
   Search,
   User,
-  Heart,
   X,
   LogOut,
   Settings,
@@ -169,11 +168,11 @@ export function Header() {
   return (
     <header
       className={`sticky top-0 z-50 w-full transition-shadow duration-300 ${
-        scrolled ? 'shadow-md shadow-slate-900/10' : ''
+        scrolled ? 'shadow-[0_10px_30px_-15px_rgba(20,18,16,0.2)]' : ''
       }`}
     >
-      {/* Announcement Bar - Black background */}
-      <div className="bg-black text-white text-center py-1.5 px-4 overflow-hidden">
+      {/* Announcement Bar — Deep Obsidian & Warm Ivory */}
+      <div className="bg-[#141210] text-[#f5f0e8] border-b border-white/10 text-center py-2 px-4 overflow-hidden">
         <AnimatePresence mode="wait">
           <motion.p
             key={announcementIndex}
@@ -181,22 +180,26 @@ export function Header() {
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: -12, opacity: 0 }}
             transition={{ duration: 0.3 }}
-            className="text-[11px] sm:text-xs tracking-widest font-medium"
+            className="text-[10px] sm:text-[11px] tracking-[0.22em] font-medium uppercase"
           >
             {announcementMessages[announcementIndex]}
           </motion.p>
         </AnimatePresence>
       </div>
 
-      {/* Main Header - Clean white background */}
-      <div className="bg-white/95 backdrop-blur-md border-b border-slate-100">
+      {/* Main Header — Translucent Warm Ivory Editorial Glass */}
+      <div className="bg-[#fdfbf7]/95 backdrop-blur-xl border-b border-[#e8e1d5]">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="flex h-14 sm:h-16 items-center justify-between">
+          <div className="flex h-15 sm:h-[68px] items-center justify-between gap-2 xl:gap-4">
             {/* Mobile / tablet menu button (desktop nav starts at xl) */}
             <div className="xl:hidden">
               <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
                 <SheetTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-10 w-10 text-slate-700 hover:text-slate-900 hover:bg-slate-50">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-10 w-10 rounded-full text-[#2c2520] hover:text-[#141210] hover:bg-[#efe9df] transition-colors"
+                  >
                     <Menu className="h-5 w-5" />
                   </Button>
                 </SheetTrigger>
@@ -205,25 +208,47 @@ export function Header() {
                     {/* Mobile Logo */}
                     <div className="flex items-center justify-between p-5 border-b border-slate-100">
                       <SheetTitle className="text-xl flex items-center gap-2">
-                        <span
-                          className="relative shrink-0 overflow-hidden rounded-sm"
-                          style={{ width: logoWidth, height: logoHeight }}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            goHome()
+                            setMobileOpen(false)
+                          }}
+                          className="flex items-center gap-2 hover:opacity-75 transition-opacity cursor-pointer text-left"
+                          aria-label="GBB Fashion Home"
                         >
-                          {logoUrl ? (
-                            <img
-                              src={logoUrl}
-                              alt=""
-                              className="absolute inset-0 h-full w-full object-fill object-center"
-                            />
-                          ) : null}
-                        </span>
-                        <span>
-                          <span className="font-bold text-slate-900">GBB</span>{' '}
-                          <span className="font-light text-slate-500">Fashion</span>
-                        </span>
+                          <span
+                            className="relative shrink-0 overflow-hidden rounded-sm"
+                            style={{ width: logoWidth, height: logoHeight }}
+                          >
+                            {logoUrl ? (
+                              <img
+                                src={logoUrl}
+                                alt="GBB Fashion"
+                                className="absolute inset-0 h-full w-full object-fill object-center"
+                              />
+                            ) : null}
+                          </span>
+                          <span>
+                            <span className="font-bold text-slate-900">GBB</span>{' '}
+                            <span className="font-light text-slate-500">Fashion</span>
+                          </span>
+                        </button>
                       </SheetTitle>
                     </div>
                     <nav className="flex-1 overflow-y-auto py-2">
+                      <div className="px-5">
+                        <button
+                          type="button"
+                          className="w-full text-left py-3.5 text-[13px] font-semibold tracking-widest text-slate-800 hover:text-slate-950 transition-colors cursor-pointer"
+                          onClick={() => {
+                            goHome()
+                            setMobileOpen(false)
+                          }}
+                        >
+                          HOME
+                        </button>
+                      </div>
                       {navCategories.map((cat) => (
                         <div key={cat.value}>
                           <div className="flex items-center justify-between px-5">
@@ -346,8 +371,10 @@ export function Header() {
 
             {/* Logo - Center on mobile, left on desktop */}
             <button
+              type="button"
               onClick={goHome}
-              className="flex items-center gap-2 sm:gap-2.5 hover:opacity-70 transition-opacity shrink-0"
+              aria-label="GBB Fashion Home"
+              className="flex items-center gap-2 sm:gap-2.5 hover:opacity-75 transition-opacity shrink-0 cursor-pointer"
             >
               <span
                 className="relative shrink-0 overflow-hidden rounded-sm"
@@ -361,27 +388,37 @@ export function Header() {
                   />
                 ) : null}
               </span>
-              <span className="text-xl sm:text-2xl">
-                <span className="font-bold text-slate-900">GBB</span>{' '}
-                <span className="font-light text-slate-500">Fashion</span>
+              <span className="text-xl sm:text-2xl tracking-tight">
+                <span className="font-extrabold text-[#141210]">GBB</span>{' '}
+                <span className="font-light text-[#6e6259] italic">Fashion</span>
               </span>
             </button>
 
-            {/* Desktop Navigation - Center (xl+ to avoid crowding mid-size laptops) */}
-            <nav className="hidden xl:flex items-center gap-0 absolute left-1/2 -translate-x-1/2 h-16" aria-label="Main navigation">
+            {/* Desktop Navigation - Center (flex-1 prevents overlapping logo or right actions) */}
+            <nav className="hidden xl:flex flex-1 min-w-0 items-center justify-center gap-0.5 2xl:gap-1 h-full px-2" aria-label="Main navigation">
+              <div className="relative h-full flex items-center shrink-0">
+                <button
+                  type="button"
+                  onClick={goHome}
+                  className="relative px-2 2xl:px-2.5 py-2 text-[11px] 2xl:text-[12px] font-semibold tracking-wide 2xl:tracking-wider transition-colors whitespace-nowrap group text-[#2c2520] hover:text-[#141210] cursor-pointer"
+                >
+                  HOME
+                  <span className="absolute bottom-1 left-2 right-2 h-[1.5px] bg-[#141210] scale-x-0 group-hover:scale-x-100 transition-transform duration-300 origin-left" />
+                </button>
+              </div>
               {navCategories.map((cat) => (
                 <div
                   key={cat.value}
-                  className="relative h-full flex items-center"
+                  className="relative h-full flex items-center shrink-0"
                   onMouseEnter={() => cat.subcategories.length > 0 && handleDropdownEnter(cat.value)}
                   onMouseLeave={handleDropdownLeave}
                 >
                   <button
                     onClick={() => handleCategoryClick(cat.value)}
-                    className={`relative px-2.5 2xl:px-3 py-2 text-[11px] 2xl:text-[12px] font-semibold tracking-wider 2xl:tracking-widest transition-colors whitespace-nowrap group ${
+                    className={`relative px-2 2xl:px-2.5 py-1.5 text-[11px] 2xl:text-[12px] font-semibold tracking-wide 2xl:tracking-wider transition-all whitespace-nowrap group cursor-pointer ${
                       cat.highlight
-                        ? 'text-rose-600 hover:text-rose-700'
-                        : 'text-slate-700 hover:text-slate-900'
+                        ? 'ml-1 rounded-full px-3 py-1 bg-[#9b0e14]/10 text-[#9b0e14] border border-[#9b0e14]/25 hover:bg-[#9b0e14] hover:text-white'
+                        : 'text-[#2c2520] hover:text-[#141210]'
                     }`}
                   >
                     {cat.label}
@@ -389,7 +426,9 @@ export function Header() {
                       <ChevronDown className={`h-3 w-3 ml-0.5 inline-block transition-transform duration-200 ${activeDropdown === cat.value ? 'rotate-180' : ''}`} />
                     )}
                     {/* Hover underline animation */}
-                    <span className="absolute bottom-1 left-3 right-3 h-[1.5px] bg-slate-900 scale-x-0 group-hover:scale-x-100 transition-transform duration-300 origin-left" />
+                    {!cat.highlight && (
+                      <span className="absolute bottom-0.5 left-2 right-2 h-[1.5px] bg-[#141210] scale-x-0 group-hover:scale-x-100 transition-transform duration-300 origin-left" />
+                    )}
                   </button>
 
                   {/* Dropdown */}
@@ -400,21 +439,21 @@ export function Header() {
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: 6 }}
                         transition={{ duration: 0.15 }}
-                        className="absolute top-full left-0 bg-white border border-slate-100 rounded-md shadow-lg py-1.5 min-w-[220px] z-50"
+                        className="absolute top-full left-0 bg-white/98 backdrop-blur-xl border border-[#e6dfd3] rounded-xl shadow-xl shadow-black/10 py-2 min-w-[220px] z-50"
                       >
                         {cat.subcategories.map((sub) => (
                           <button
                             key={sub.value}
                             onClick={() => handleSubCategoryClick(cat.value, sub.value)}
-                            className="w-full text-left px-5 py-2.5 text-sm text-slate-600 hover:text-rose-700 hover:bg-rose-50 transition-colors"
+                            className="w-full text-left px-5 py-2.5 text-sm text-[#4a3f37] hover:text-[#141210] hover:bg-[#f6f1ea] transition-colors cursor-pointer"
                           >
                             {sub.label}
                           </button>
                         ))}
-                        <div className="border-t border-slate-100 my-1" />
+                        <div className="border-t border-[#efe9df] my-1.5" />
                         <button
                           onClick={() => handleCategoryClick(cat.value)}
-                          className="w-full text-left px-5 py-2.5 text-sm font-semibold text-slate-900 hover:bg-slate-50 transition-colors uppercase tracking-wider text-[11px]"
+                          className="w-full text-left px-5 py-2.5 font-bold text-[#141210] hover:bg-[#f6f1ea] transition-colors uppercase tracking-wider text-[11px] cursor-pointer"
                         >
                           View All {cat.label}
                         </button>
@@ -426,24 +465,16 @@ export function Header() {
             </nav>
 
             {/* Right side actions */}
-            <div className="flex items-center gap-0.5">
+            <div className="flex items-center gap-1 shrink-0">
               {/* Search */}
               <Button
                 variant="ghost"
                 size="icon"
                 onClick={() => setSearchOpen(!searchOpen)}
-                className="text-slate-600 hover:text-slate-900 hover:bg-slate-50 h-10 w-10"
+                className="rounded-full text-[#2c2520] hover:text-[#141210] hover:bg-[#efe9df] h-9 w-9 sm:h-10 sm:w-10 transition-colors cursor-pointer"
+                aria-label="Search"
               >
                 <Search className="h-[18px] w-[18px]" />
-              </Button>
-
-              {/* Wishlist */}
-              <Button
-                variant="ghost"
-                size="icon"
-                className="hidden sm:flex text-slate-600 hover:text-slate-900 hover:bg-slate-50 h-10 w-10"
-              >
-                <Heart className="h-[18px] w-[18px]" />
               </Button>
 
               {/* Account — monogram + dropdown when signed in */}
@@ -453,7 +484,7 @@ export function Header() {
                     <button
                       type="button"
                       title="My Account"
-                      className="hidden sm:inline-flex items-center gap-2 h-10 pl-1.5 pr-2.5 rounded-full border border-slate-200 bg-slate-50 hover:bg-white hover:border-slate-300 hover:shadow-sm transition-all outline-none focus-visible:ring-2 focus-visible:ring-slate-300"
+                      className="inline-flex items-center gap-1.5 sm:gap-2 h-9 sm:h-10 p-1 sm:pl-1.5 sm:pr-2.5 rounded-full border border-slate-200 bg-slate-50 hover:bg-white hover:border-slate-300 hover:shadow-sm transition-all outline-none focus-visible:ring-2 focus-visible:ring-slate-300 cursor-pointer"
                     >
                       <span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold tracking-wide text-white">
                         {user.name.trim().charAt(0).toUpperCase() || 'U'}
@@ -504,7 +535,8 @@ export function Header() {
                   size="icon"
                   onClick={() => openAccount()}
                   title={user?.role === 'admin' ? 'Admin' : 'Sign In'}
-                  className="hidden sm:flex text-slate-600 hover:text-slate-900 hover:bg-slate-50 h-10 w-10"
+                  aria-label={user?.role === 'admin' ? 'Admin' : 'Sign In'}
+                  className="flex rounded-full text-[#2c2520] hover:text-[#141210] hover:bg-[#efe9df] h-9 w-9 sm:h-10 sm:w-10 transition-colors cursor-pointer"
                 >
                   <User className="h-[18px] w-[18px]" />
                 </Button>
@@ -515,11 +547,12 @@ export function Header() {
                 variant="ghost"
                 size="icon"
                 onClick={openCart}
-                className="relative text-slate-600 hover:text-slate-900 hover:bg-slate-50 h-10 w-10"
+                aria-label="Shopping Cart"
+                className="relative rounded-full text-[#2c2520] hover:text-[#141210] hover:bg-[#efe9df] h-9 w-9 sm:h-10 sm:w-10 transition-colors cursor-pointer"
               >
                 <ShoppingCart className="h-[18px] w-[18px]" />
                 {count > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-rose-600 text-[9px] font-bold text-white min-w-[18px]">
+                  <span className="absolute -top-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[#9b0e14] text-[9px] font-bold text-white min-w-[18px] shadow-xs">
                     {count > 99 ? '99+' : count}
                   </span>
                 )}

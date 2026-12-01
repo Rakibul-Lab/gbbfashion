@@ -51,11 +51,13 @@ jobs:
           # Next.js standalone server output
           cp -R .next/standalone/. "$PKG_DIR/"
 
-          # Static assets required at runtime
+          # Static assets required at runtime (exclude uploaded media so server uploads are never overwritten)
           mkdir -p "$PKG_DIR/.next/static"
           cp -R .next/static/. "$PKG_DIR/.next/static/"
           mkdir -p "$PKG_DIR/public"
           cp -R public/. "$PKG_DIR/public/"
+          rm -rf "$PKG_DIR/public/uploads"
+          mkdir -p "$PKG_DIR/public/uploads"
 
           # Prisma schema for server-side DB tools
           mkdir -p "$PKG_DIR/prisma"

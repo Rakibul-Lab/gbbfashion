@@ -9,8 +9,11 @@ import {
   MapPin,
   Package,
   Pencil,
+  Percent,
   Save,
+  Tag,
   Trash2,
+  Truck,
   User,
   X,
 } from 'lucide-react'
@@ -42,7 +45,11 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import type { InvoiceOrder } from '@/components/order-invoice'
-import { orderItemBaseName, parseOrderItemFields } from '@/lib/order-items'
+import {
+  orderItemBaseName,
+  parseOrderItemFields,
+  resolveOrderItemArticleNumber,
+} from '@/lib/order-items'
 import { parseGalleryImages } from '@/lib/product-colors'
 import {
   orderLineSubtotal,
@@ -156,12 +163,33 @@ export function OrderConfirmDialog({
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null)
   const [cancellingOrder, setCancellingOrder] = useState(false)
 
+  // Customer info & address editing state
+  const [isEditingCustomer, setIsEditingCustomer] = useState(false)
+  const [customerDraft, setCustomerDraft] = useState({
+    name: '',
+    email: '',
+    phone: '',
+    address: '',
+    city: '',
+    state: '',
+    zipCode: '',
+  })
+  const [savingCustomer, setSavingCustomer] = useState(false)
+
+  // Shipping & Discount editing state
+  const [isEditingFinancials, setIsEditingFinancials] = useState(false)
+  const [shippingDraft, setShippingDraft] = useState('0')
+  const [discountDraft, setDiscountDraft] = useState('0')
+  const [savingFinancials, setSavingFinancials] = useState(false)
+
   useEffect(() => {
     if (!order) {
       setLocalOrder(null)
       setEditingRows({})
       setDrafts({})
       setSavedDrafts({})
+      setIsEditingCustomer(false)
+      setIsEditingFinancials(false)
       return
     }
     setLocalOrder(order)
@@ -172,6 +200,23 @@ export function OrderConfirmDialog({
     setDrafts(next)
     setSavedDrafts(next)
     setEditingRows({})
+    setIsEditingCustomer(false)
+    setIsEditingFinancials(false)
+
+    setCustomerDraft({
+      name: order.customerName || '',
+      email: order.customerEmail || '',
+      phone: order.customerPhone || '',
+      address: order.shippingAddress || '',
+      city: order.city || '',
+      state: order.state || '',
+      zipCode: order.zipCode || '',
+    })
+
+    const initialSubtotal = orderLineSubtotal(order.items)
+    const initialShipping = Math.max(0, Math.round((order.totalAmount - initialSubtotal) * 100) / 100)
+    setShippingDraft(String(initialShipping))
+    setDiscountDraft('0')
   }, [order])
 
   const productMap = useMemo(() => {
@@ -308,6 +353,82 @@ export function OrderConfirmDialog({
     }
   }
 
+  const handleSaveCustomer = async () => {
+    if (!localOrder) return
+    if (!customerDraft.name.trim()) {
+      toast.error('Customer name is required')
+      return
+    }
+    if (!customerDraft.phone.trim()) {
+      toast.error('Customer phone is required')
+      return
+    }
+    if (!customerDraft.address.trim()) {
+      toast.error('Shipping address is required')
+      return
+    }
+
+    setSavingCustomer(true)
+    try {
+      const res = await fetch(`/api/orders/${localOrder.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: customerDraft.name.trim(),
+          customerEmail: customerDraft.email.trim(),
+          customerPhone: customerDraft.phone.trim(),
+          shippingAddress: customerDraft.address.trim(),
+          city: customerDraft.city.trim(),
+          state: customerDraft.state.trim(),
+          zipCode: customerDraft.zipCode.trim(),
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(typeof data.error === 'string' ? data.error : 'Failed to save customer details')
+      }
+      setLocalOrder(data)
+      onOrderUpdated?.(data)
+      setIsEditingCustomer(false)
+      toast.success('Customer & shipping address updated')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save customer details')
+    } finally {
+      setSavingCustomer(false)
+    }
+  }
+
+  const handleSaveFinancials = async () => {
+    if (!localOrder) return
+    const subtotal = orderLineSubtotal(localOrder.items)
+    const newShipping = Math.max(0, parseIntegerField(shippingDraft, 0))
+    const discount = Math.max(0, parseIntegerField(discountDraft, 0))
+    const newTotal = Math.max(0, Math.round((subtotal + newShipping - discount) * 100) / 100)
+
+    setSavingFinancials(true)
+    try {
+      const res = await fetch(`/api/orders/${localOrder.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          totalAmount: newTotal,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(typeof data.error === 'string' ? data.error : 'Failed to update order total')
+      }
+      setLocalOrder(data)
+      onOrderUpdated?.(data)
+      setIsEditingFinancials(false)
+      toast.success('Shipping & discount updated')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update order total')
+    } finally {
+      setSavingFinancials(false)
+    }
+  }
+
   const handleCancelOrderClick = async () => {
     if (!localOrder) return
     if (
@@ -385,26 +506,162 @@ export function OrderConfirmDialog({
 
         <div className="px-5 pb-2 space-y-2.5 flex-1 min-h-0 overflow-y-auto max-h-[min(42vh,340px)]">
           <div className="grid sm:grid-cols-2 gap-2">
-            <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 space-y-1">
-              <div className="flex items-center gap-1.5 text-slate-700">
-                <User className="h-3.5 w-3.5 text-emerald-700" />
-                <h3 className="text-xs font-semibold">Customer</h3>
+            <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-slate-700">
+                  <User className="h-3.5 w-3.5 text-emerald-700" />
+                  <h3 className="text-xs font-semibold">Customer</h3>
+                </div>
+                {!isEditingCustomer ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-1.5 text-[11px] text-slate-600 hover:text-slate-900"
+                    onClick={() => {
+                      setCustomerDraft({
+                        name: localOrder.customerName || '',
+                        email: localOrder.customerEmail || '',
+                        phone: localOrder.customerPhone || '',
+                        address: localOrder.shippingAddress || '',
+                        city: localOrder.city || '',
+                        state: localOrder.state || '',
+                        zipCode: localOrder.zipCode || '',
+                      })
+                      setIsEditingCustomer(true)
+                    }}
+                  >
+                    <Pencil className="h-3 w-3 mr-1" />
+                    Edit
+                  </Button>
+                ) : (
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-1.5 text-[11px] text-slate-500 hover:text-slate-700"
+                      disabled={savingCustomer}
+                      onClick={() => setIsEditingCustomer(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-6 px-2 text-[11px] bg-slate-900 hover:bg-slate-800 text-white"
+                      disabled={savingCustomer}
+                      onClick={() => void handleSaveCustomer()}
+                    >
+                      {savingCustomer ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Save className="h-3 w-3 mr-1" />
+                      )}
+                      Save
+                    </Button>
+                  </div>
+                )}
               </div>
-              <div className="text-xs leading-snug">
-                <p className="font-medium text-slate-900">{localOrder.customerName}</p>
-                <p className="text-slate-600">{localOrder.customerEmail || '—'}</p>
-                <p className="text-slate-600">{localOrder.customerPhone}</p>
-              </div>
+
+              {!isEditingCustomer ? (
+                <div className="text-xs leading-snug">
+                  <p className="font-medium text-slate-900">{localOrder.customerName}</p>
+                  <p className="text-slate-600">{localOrder.customerEmail || '—'}</p>
+                  <p className="text-slate-600">{localOrder.customerPhone}</p>
+                </div>
+              ) : (
+                <div className="space-y-1.5 pt-0.5">
+                  <div>
+                    <label className="text-[10px] text-slate-500 font-medium block">Name</label>
+                    <Input
+                      value={customerDraft.name}
+                      onChange={(e) => setCustomerDraft((p) => ({ ...p, name: e.target.value }))}
+                      className="h-7 text-xs bg-white"
+                      placeholder="Customer Name"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label className="text-[10px] text-slate-500 font-medium block">Phone</label>
+                      <Input
+                        value={customerDraft.phone}
+                        onChange={(e) => setCustomerDraft((p) => ({ ...p, phone: e.target.value }))}
+                        className="h-7 text-xs bg-white"
+                        placeholder="Phone"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-500 font-medium block">Email</label>
+                      <Input
+                        value={customerDraft.email}
+                        onChange={(e) => setCustomerDraft((p) => ({ ...p, email: e.target.value }))}
+                        className="h-7 text-xs bg-white"
+                        placeholder="Email"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </section>
 
-            <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 space-y-1">
-              <div className="flex items-center gap-1.5 text-slate-700">
-                <MapPin className="h-3.5 w-3.5 text-emerald-700" />
-                <h3 className="text-xs font-semibold">Shipping</h3>
+            <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-slate-700">
+                  <MapPin className="h-3.5 w-3.5 text-emerald-700" />
+                  <h3 className="text-xs font-semibold">Shipping Address</h3>
+                </div>
+                {!isEditingCustomer && (
+                  <span className="text-[10px] text-slate-400">Synced with customer</span>
+                )}
               </div>
-              <p className="text-xs text-slate-600 leading-snug line-clamp-3">
-                {formatAddress(localOrder)}
-              </p>
+
+              {!isEditingCustomer ? (
+                <p className="text-xs text-slate-600 leading-snug line-clamp-3">
+                  {formatAddress(localOrder)}
+                </p>
+              ) : (
+                <div className="space-y-1.5 pt-0.5">
+                  <div>
+                    <label className="text-[10px] text-slate-500 font-medium block">Address / Street</label>
+                    <Input
+                      value={customerDraft.address}
+                      onChange={(e) => setCustomerDraft((p) => ({ ...p, address: e.target.value }))}
+                      className="h-7 text-xs bg-white"
+                      placeholder="House, Street, Area"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <div>
+                      <label className="text-[10px] text-slate-500 font-medium block">City</label>
+                      <Input
+                        value={customerDraft.city}
+                        onChange={(e) => setCustomerDraft((p) => ({ ...p, city: e.target.value }))}
+                        className="h-7 text-xs bg-white px-1.5"
+                        placeholder="City"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-500 font-medium block">State/Zone</label>
+                      <Input
+                        value={customerDraft.state}
+                        onChange={(e) => setCustomerDraft((p) => ({ ...p, state: e.target.value }))}
+                        className="h-7 text-xs bg-white px-1.5"
+                        placeholder="Zone"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-500 font-medium block">Zip</label>
+                      <Input
+                        value={customerDraft.zipCode}
+                        onChange={(e) => setCustomerDraft((p) => ({ ...p, zipCode: e.target.value }))}
+                        className="h-7 text-xs bg-white px-1.5"
+                        placeholder="Postal"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </section>
           </div>
 
@@ -467,16 +724,35 @@ export function OrderConfirmDialog({
                     const qty = isEditing ? parseIntegerField(draft.quantity) : item.quantity
                     const unitPrice = isEditing ? parseIntegerField(draft.price) : Math.round(item.price)
                     const lineTotal = qty * unitPrice
+                    const currentArticle = resolveOrderItemArticleNumber(
+                      {
+                        productId: item.productId,
+                        productName: item.productName,
+                        color: draft.color || parsed.color,
+                        size: draft.size || parsed.size,
+                      },
+                      products
+                    )
 
                     return (
                       <TableRow key={item.id} className="hover:bg-transparent">
                         <TableCell className="py-1.5 text-xs font-medium text-slate-900 align-middle">
-                          <span
-                            className="line-clamp-2"
-                            title={orderItemBaseName(item.productName)}
-                          >
-                            {orderItemBaseName(item.productName)}
-                          </span>
+                          <div>
+                            <span
+                              className="line-clamp-2"
+                              title={orderItemBaseName(item.productName)}
+                            >
+                              {orderItemBaseName(item.productName)}
+                            </span>
+                            {currentArticle && (
+                              <span
+                                className="inline-block mt-0.5 font-mono text-[10px] text-slate-500 bg-slate-100 rounded px-1 border border-slate-200"
+                                title={`Article Number: ${currentArticle}`}
+                              >
+                                Art: {currentArticle}
+                              </span>
+                            )}
+                          </div>
                         </TableCell>
                         <TableCell className="py-1.5 align-middle">
                           {isEditing ? (
@@ -707,31 +983,131 @@ export function OrderConfirmDialog({
               ) : null}
             </section>
 
-            <section className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1 text-xs">
-              <div className="flex items-center gap-1.5 text-slate-700">
-                <Calendar className="h-3.5 w-3.5 text-emerald-700" />
-                <h3 className="font-semibold">Summary</h3>
+            <section className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-slate-700">
+                  <Calendar className="h-3.5 w-3.5 text-emerald-700" />
+                  <h3 className="font-semibold">Summary & Adjustments</h3>
+                </div>
+                {!isEditingFinancials ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-1.5 text-[11px] text-slate-600 hover:text-slate-900"
+                    onClick={() => {
+                      setShippingDraft(String(shipping))
+                      setDiscountDraft('0')
+                      setIsEditingFinancials(true)
+                    }}
+                  >
+                    <Pencil className="h-3 w-3 mr-1" />
+                    Edit Discount / Shipping
+                  </Button>
+                ) : (
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-1.5 text-[11px] text-slate-500 hover:text-slate-700"
+                      disabled={savingFinancials}
+                      onClick={() => setIsEditingFinancials(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-6 px-2 text-[11px] bg-slate-900 hover:bg-slate-800 text-white"
+                      disabled={savingFinancials}
+                      onClick={() => void handleSaveFinancials()}
+                    >
+                      {savingFinancials ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Save className="h-3 w-3 mr-1" />
+                      )}
+                      Apply
+                    </Button>
+                  </div>
+                )}
               </div>
-              <div className="flex justify-between">
+
+              <div className="flex justify-between items-center">
                 <span className="text-slate-500">Subtotal</span>
-                <span className="tabular-nums text-slate-900">
+                <span className="tabular-nums font-medium text-slate-900">
                   {formatMoney(subtotal, currencySymbol)}
                 </span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Shipping</span>
-                <span className="tabular-nums text-slate-900">
-                  {formatMoney(shipping, currencySymbol)}
-                </span>
-              </div>
-              <Separator className="my-0.5" />
-              <div className="flex justify-between font-semibold">
-                <span className="text-slate-900">Total</span>
-                <span className="text-slate-900 tabular-nums">
-                  {formatMoney(localOrder.totalAmount, currencySymbol)}
-                </span>
-              </div>
-              <p className="text-[10px] text-slate-400">Placed {orderDate}</p>
+
+              {!isEditingFinancials ? (
+                <>
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-500">Shipping</span>
+                    <span className="tabular-nums font-medium text-slate-900">
+                      {shipping === 0 ? 'Free' : formatMoney(shipping, currencySymbol)}
+                    </span>
+                  </div>
+                  <Separator className="my-0.5" />
+                  <div className="flex justify-between font-semibold items-center">
+                    <span className="text-slate-900">Total</span>
+                    <span className="text-slate-900 text-sm tabular-nums">
+                      {formatMoney(localOrder.totalAmount, currencySymbol)}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] text-slate-500 font-medium flex items-center gap-1">
+                        <Truck className="h-3 w-3 text-slate-400" />
+                        Shipping ({currencySymbol})
+                      </label>
+                      <Input
+                        type="number"
+                        min={0}
+                        value={shippingDraft}
+                        onChange={(e) => setShippingDraft(e.target.value)}
+                        className="h-7 text-xs bg-white mt-0.5"
+                        placeholder="0"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-emerald-700 font-medium flex items-center gap-1">
+                        <Tag className="h-3 w-3 text-emerald-600" />
+                        Special Discount ({currencySymbol})
+                      </label>
+                      <Input
+                        type="number"
+                        min={0}
+                        value={discountDraft}
+                        onChange={(e) => setDiscountDraft(e.target.value)}
+                        className="h-7 text-xs bg-emerald-50/50 border-emerald-200 text-emerald-900 font-medium mt-0.5"
+                        placeholder="0"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-md bg-slate-50 p-2 border border-slate-100 flex justify-between items-center text-xs font-semibold">
+                    <span className="text-slate-700">Projected Total:</span>
+                    <span className="text-emerald-700 text-sm tabular-nums">
+                      {formatMoney(
+                        Math.max(
+                          0,
+                          subtotal +
+                            Math.max(0, parseIntegerField(shippingDraft, 0)) -
+                            Math.max(0, parseIntegerField(discountDraft, 0))
+                        ),
+                        currencySymbol
+                      )}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[10px] text-slate-400 pt-0.5">Placed {orderDate}</p>
             </section>
           </div>
         </div>

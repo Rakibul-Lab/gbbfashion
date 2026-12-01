@@ -508,9 +508,22 @@ export function CheckoutView() {
                   </div>
                 </div>
 
+                {/* Special Request Notice above Place Order button */}
+                <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50/85 p-3.5 text-rose-950 shadow-sm">
+                  <div className="flex items-start gap-2.5">
+                    <span className="text-lg shrink-0 select-none">⚠️</span>
+                    <div className="text-xs sm:text-sm leading-relaxed">
+                      <p className="font-bold text-rose-950">বিশেষ অনুরোধ:</p>
+                      <p className="mt-0.5 text-rose-800 font-medium">
+                        অনুগ্রহ করে পণ্যটি কেনার ব্যাপারে নিশ্চিত হয়েই অর্ডার করুন। ধন্যবাদ।
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
                 <Button
                   size="lg"
-                  className="w-full mt-5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-lg shadow-slate-500/25"
+                  className="w-full mt-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-lg shadow-slate-500/25"
                   onClick={() => void handleSubmit()}
                   disabled={loading || cart.length === 0}
                 >

@@ -1,178 +1,272 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useMemo, useCallback } from 'react'
 import { useShopNavigation } from '@/hooks/use-shop-navigation'
-import { useSectionMedia } from '@/hooks/use-section-media'
-import { SectionMediaFill } from '@/components/section-media'
+import { useCurrency } from '@/hooks/use-currency'
 import { motion } from 'framer-motion'
-import { ArrowRight } from 'lucide-react'
-import {
-  DEFAULT_PROMO_BANNERS,
-  normalizePromoBanners,
-  type PromoBannerConfig,
-} from '@/lib/site-settings-client'
+import { ArrowRight, Sparkles } from 'lucide-react'
 import { trackSelectPromotion } from '@/lib/gtm'
+import { FlexCarousel, type FlexCarouselItem } from '@/components/ui/FlexCarousel'
+import { resolveProductColorVariants } from '@/lib/product-colors'
+import { getCachedProducts } from '@/lib/client-data-cache'
 
-/**
- * Promo banners — use mount `animate` (not whileInView) so copy never stays at
- * opacity 0 when the section is revealed via ProgressiveHome / late layout on cPanel.
- */
+interface StoreProduct {
+  id: string
+  name: string
+  slug?: string | null
+  description?: string | null
+  price: number
+  originalPrice?: number | null
+  category?: string | null
+  image?: string | null
+  secondaryImage?: string | null
+  galleryImages?: string | null
+  colors?: string | null
+  isPrimeDrop?: boolean
+  isNewArrival?: boolean
+  badge?: string | null
+}
+
 export function PromoBanners() {
-  const { goToShop } = useShopNavigation()
-  const { get } = useSectionMedia()
-  const [banners, setBanners] = useState<PromoBannerConfig[]>(DEFAULT_PROMO_BANNERS)
+  const { goToShop, goToProduct } = useShopNavigation()
+  const { symbol: currencySymbol } = useCurrency()
+  const [products, setProducts] = useState<StoreProduct[]>([])
+  const [productsLoaded, setProductsLoaded] = useState(false)
+  const [isMounted, setIsMounted] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(0)
 
-  useEffect(() => {
-    fetch('/api/settings', { cache: 'no-store' })
-      .then((res) => res.json())
+  const [isMobile, setIsMobile] = useState(false)
+
+  const loadProducts = useCallback((force = false) => {
+    getCachedProducts<StoreProduct>(force)
       .then((data) => {
-        setBanners(normalizePromoBanners(data?.promoBanners))
+        if (Array.isArray(data)) {
+          setProducts(data)
+        }
       })
       .catch(() => undefined)
-
-    const onUpdated = (event: Event) => {
-      const detail = (event as CustomEvent<{ promoBanners?: PromoBannerConfig[] }>).detail
-      if (detail?.promoBanners) {
-        setBanners(normalizePromoBanners(detail.promoBanners))
-      }
-    }
-    window.addEventListener('site-settings-updated', onUpdated as EventListener)
-    return () => window.removeEventListener('site-settings-updated', onUpdated as EventListener)
+      .finally(() => {
+        setProductsLoaded(true)
+      })
   }, [])
 
-  const enabled = banners.filter((b) => b.enabled)
-  if (enabled.length === 0) return null
+  useEffect(() => {
+    setIsMounted(true)
+    loadProducts()
+
+    const mq = window.matchMedia('(max-width: 640px)')
+    const syncMobile = () => setIsMobile(mq.matches)
+    syncMobile()
+    mq.addEventListener('change', syncMobile)
+
+    const onProductsUpdated = () => loadProducts(true)
+    window.addEventListener('products-updated', onProductsUpdated)
+    window.addEventListener('site-settings-updated', onProductsUpdated)
+    return () => {
+      mq.removeEventListener('change', syncMobile)
+      window.removeEventListener('products-updated', onProductsUpdated)
+      window.removeEventListener('site-settings-updated', onProductsUpdated)
+    }
+  }, [loadProducts])
+
+  // Strictly only products flagged as Prime Drop or New Arrival (no default/hardcoded items)
+  const showcaseProducts = useMemo(() => {
+    return products.filter(
+      (p) => Boolean(p.image) && (Boolean(p.isPrimeDrop) || Boolean(p.isNewArrival))
+    )
+  }, [products])
+
+  // Build items for FlexCarousel
+  const carouselItems: FlexCarouselItem[] = useMemo(() => {
+    return showcaseProducts.map((p) => {
+      const tags: string[] = []
+      if (p.isPrimeDrop) tags.push('Prime Drop')
+      if (p.isNewArrival) tags.push('New Arrival')
+      const tagLabel = tags.join(' · ')
+      const priceLabel = p.price ? `${currencySymbol}${Number(p.price).toLocaleString()}` : ''
+      const subtitle = [tagLabel, priceLabel].filter(Boolean).join(' — ')
+
+      return {
+        src: p.image as string,
+        alt: p.name,
+        title: p.name,
+        subtitle,
+        id: p.id,
+        slug: p.slug ?? undefined,
+        price: p.price,
+        category: p.category ?? undefined,
+      }
+    })
+  }, [showcaseProducts, currencySymbol])
+
+  const safeActiveIndex =
+    carouselItems.length > 0 ? Math.min(activeIndex, carouselItems.length - 1) : 0
+  const activeProduct = showcaseProducts[safeActiveIndex] || null
+
+  const activeColors = useMemo(() => {
+    if (!activeProduct) return []
+    const variants = resolveProductColorVariants({
+      image: activeProduct.image || '',
+      secondaryImage: activeProduct.secondaryImage,
+      galleryImages: activeProduct.galleryImages,
+      colors: activeProduct.colors,
+    })
+    return variants.filter((v) => v.name !== 'Default' && v.name !== 'Alternate')
+  }, [activeProduct])
+
+  const handleSelect = (index: number, item: FlexCarouselItem) => {
+    trackSelectPromotion({
+      promotion_id: item.id || `carousel_${index}`,
+      promotion_name: item.title || 'Prime Drop & New Arrivals',
+      creative_name: item.subtitle || 'Product Card',
+      creative_slot: `slot_${index}`,
+    })
+
+    if (item.id) {
+      goToProduct({ id: item.id, slug: item.slug })
+    } else if (item.category) {
+      goToShop({ category: item.category })
+    } else {
+      goToShop()
+    }
+  }
+
+  // Do not render default/empty section when no Prime Drop or New Arrivals products exist
+  if (!productsLoaded || carouselItems.length === 0) {
+    return null
+  }
 
   return (
-    <section className="w-full">
-      {enabled.map((banner, index) => {
-        const slotKey = banner.id === 'prime' || index === 0 ? 'promo_prime' : 'promo_second'
-        const slot = get(slotKey)
-        const media = {
-          type: (slot.url ? slot.type : banner.mediaType) as 'image' | 'video',
-          // Prefer section-media slot; never fall back to stock banner paths
-          url: slot.url || '',
-        }
-        const alignRight = index % 2 === 1
-        const baseDelay = 0.08
+    <section className="w-full bg-[#0a0a0c] text-white py-8 sm:py-12 md:py-16 relative overflow-hidden border-y border-white/5">
+      {/* Background ambient lighting */}
+      <div className="absolute inset-0 pointer-events-none opacity-40">
+        <div className="absolute -top-32 left-1/4 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl" />
+        <div className="absolute -bottom-32 right-1/4 w-96 h-96 bg-stone-500/10 rounded-full blur-3xl" />
+      </div>
 
-        return (
-          <div
-            key={banner.id}
-            className="relative w-full h-[42dvh] sm:h-[50dvh] lg:h-[55dvh] min-h-[260px] sm:min-h-[320px] overflow-hidden"
-          >
-            <div
-              className="absolute inset-0 z-0"
-              style={{
-                background: alignRight
-                  ? 'linear-gradient(135deg, #44403c 0%, #57534e 40%, #78716c 100%)'
-                  : 'linear-gradient(135deg, #1c1917 0%, #292524 40%, #57534e 100%)',
-              }}
-            />
-
-            <div className="absolute inset-0 z-[2]">
-              <SectionMediaFill media={media} alt={banner.title} fit="cover" priority={index === 0} />
-            </div>
-
-            <div
-              className={`absolute inset-0 z-[3] ${
-                alignRight
-                  ? 'bg-gradient-to-l from-black/80 via-black/45 to-black/20'
-                  : 'bg-gradient-to-r from-black/80 via-black/55 to-black/30'
-              }`}
-            />
-            <div className="absolute inset-0 z-[3] bg-gradient-to-t from-black/50 via-transparent to-black/30" />
-
-            <div className="absolute inset-0 z-[4] flex items-center">
-              <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 w-full">
-                <motion.div
-                  initial={{ opacity: 0, x: alignRight ? 36 : -36 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1], delay: baseDelay }}
-                  className={`max-w-lg ${
-                    alignRight ? 'mx-auto sm:ml-auto text-center sm:text-right' : ''
-                  }`}
-                >
-                  {!alignRight ? (
-                    <>
-                      <motion.span
-                        initial={{ opacity: 0, scale: 0.94 }}
-                        animate={{ opacity: 1, scale: 1 }}
-                        transition={{ duration: 0.6, delay: baseDelay + 0.1, ease: 'easeOut' }}
-                        className="inline-block text-2xl sm:text-4xl lg:text-5xl font-extrabold text-white leading-tight mb-3"
-                      >
-                        {banner.subtitle}
-                      </motion.span>
-                      <motion.h2
-                        initial={{ opacity: 0, y: 14 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.6, delay: baseDelay + 0.22, ease: 'easeOut' }}
-                        className="text-lg sm:text-2xl lg:text-3xl font-bold tracking-wider uppercase text-white/90 mb-4"
-                      >
-                        {banner.title}
-                      </motion.h2>
-                    </>
-                  ) : (
-                    <>
-                      <motion.h2
-                        initial={{ opacity: 0, y: 14 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.6, delay: baseDelay + 0.1, ease: 'easeOut' }}
-                        className="text-2xl sm:text-4xl lg:text-5xl font-bold tracking-wider uppercase text-white mb-3"
-                      >
-                        {banner.title}
-                      </motion.h2>
-                      <motion.p
-                        initial={{ opacity: 0, y: 14 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.6, delay: baseDelay + 0.25, ease: 'easeOut' }}
-                        className="text-sm sm:text-base text-white/70 leading-relaxed mb-7 max-w-sm mx-auto sm:ml-auto"
-                      >
-                        {banner.subtitle}
-                      </motion.p>
-                    </>
-                  )}
-
-                  <motion.div
-                    initial={{ scaleX: 0, opacity: 0.6 }}
-                    animate={{ scaleX: 1, opacity: 1 }}
-                    transition={{ duration: 0.5, delay: baseDelay + 0.32, ease: 'easeOut' }}
-                    className={`w-14 h-1 bg-gradient-to-r from-amber-400 to-amber-600 mb-6 origin-left rounded-full ${
-                      alignRight
-                        ? 'mx-auto sm:ml-auto origin-center sm:origin-right bg-gradient-to-l'
-                        : ''
-                    }`}
-                  />
-
-                  <motion.button
-                    type="button"
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.55, delay: baseDelay + 0.4, ease: 'easeOut' }}
-                    onClick={() => {
-                      trackSelectPromotion({
-                        promotion_id: banner.id,
-                        promotion_name: banner.title,
-                        creative_name: banner.subtitle,
-                        creative_slot: slotKey,
-                      })
-                      goToShop({ category: banner.linkCategory })
-                    }}
-                    className={
-                      alignRight
-                        ? 'group inline-flex items-center justify-center gap-2.5 border-2 border-white/80 text-white px-6 sm:px-8 py-3 sm:py-4 text-sm font-bold tracking-wider uppercase hover:bg-white hover:text-slate-900 transition-all duration-300 backdrop-blur-sm active:scale-[0.98]'
-                        : 'group inline-flex items-center justify-center gap-2.5 bg-amber-500 text-slate-900 px-6 sm:px-8 py-3 sm:py-4 text-sm font-bold tracking-wider uppercase hover:bg-amber-400 transition-all duration-300 shadow-lg shadow-black/30 hover:shadow-xl active:scale-[0.98]'
-                    }
-                  >
-                    {banner.ctaLabel}
-                    <ArrowRight className="h-4 w-4 transition-transform duration-300 group-hover:translate-x-1" />
-                  </motion.button>
-                </motion.div>
-              </div>
-            </div>
+      <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mb-3 sm:mb-6 flex flex-col sm:flex-row items-center sm:items-end justify-between gap-3 sm:gap-4 text-center sm:text-left">
+        <div>
+          <div className="inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[11px] sm:text-xs font-semibold tracking-wider uppercase mb-2">
+            <Sparkles className="w-3.5 h-3.5" />
+            Curated Showcase
           </div>
-        )
-      })}
+          <h2 className="text-xl sm:text-3xl md:text-4xl font-extrabold tracking-tight uppercase text-white leading-tight">
+            The Prime Drop &amp; New Arrivals
+          </h2>
+          <p className="text-white/60 text-xs sm:text-sm max-w-md mt-1 mx-auto sm:mx-0">
+            Swipe or tap any piece to inspect details with our signature liquid lens.
+          </p>
+        </div>
+
+        <motion.button
+          type="button"
+          whileHover={{ scale: 1.03 }}
+          whileTap={{ scale: 0.97 }}
+          onClick={() => goToShop({ category: 'all' })}
+          className="inline-flex items-center gap-2 bg-white/10 hover:bg-white/20 border border-white/15 text-white px-4 py-2 sm:px-5 sm:py-2.5 rounded-full text-xs sm:text-sm font-semibold tracking-wide uppercase transition-all duration-300 backdrop-blur-md cursor-pointer"
+        >
+          Explore All Products
+          <ArrowRight className="w-3.5 h-3.5" />
+        </motion.button>
+      </div>
+
+      {/* FlexCarousel React Bits component container */}
+      <div className="w-full relative select-none h-[360px] sm:h-[460px] md:h-[540px]">
+        {isMounted && carouselItems.length > 0 && (
+          <FlexCarousel
+            items={carouselItems}
+            preset="liquid"
+            intro="rise"
+            cardHeight={isMobile ? 0.45 : 0.52}
+            gap={isMobile ? 10 : 14}
+            radius={8}
+            lensWidth={isMobile ? 0.72 : undefined}
+            lensHeight={isMobile ? 0.56 : undefined}
+            squeeze={0.2}
+            focusOnClick={false}
+            captions
+            autoplay={carouselItems.length > 1}
+            interval={3.5}
+            captureWheel={false}
+            showArrows={carouselItems.length > 1}
+            onChange={(index) => setActiveIndex(index)}
+            onSelect={handleSelect}
+          />
+        )}
+      </div>
+
+      {/* Active Product Spotlight Bar (Price, Colors, Description) */}
+      {activeProduct && (
+        <div className="relative max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 mt-3 sm:mt-2">
+          <div className="rounded-2xl bg-white/[0.04] border border-white/10 backdrop-blur-md p-4 sm:px-5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 sm:gap-4">
+            <div className="min-w-0 space-y-2 sm:space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+                {activeProduct.isPrimeDrop && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/30 text-amber-300 text-[10px] font-bold uppercase tracking-wider">
+                    Prime Drop
+                  </span>
+                )}
+                {activeProduct.isNewArrival && (
+                  <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/30 text-sky-300 text-[10px] font-bold uppercase tracking-wider">
+                    New Arrival
+                  </span>
+                )}
+                <div className="flex items-baseline gap-2">
+                  <span className="text-base sm:text-lg font-extrabold text-white">
+                    {currencySymbol}
+                    {Number(activeProduct.price).toLocaleString()}
+                  </span>
+                  {activeProduct.originalPrice &&
+                    activeProduct.originalPrice > activeProduct.price && (
+                      <span className="text-xs text-white/40 line-through">
+                        {currencySymbol}
+                        {Number(activeProduct.originalPrice).toLocaleString()}
+                      </span>
+                    )}
+                </div>
+                {activeColors.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 sm:pl-2 sm:border-l sm:border-white/15">
+                    {activeColors.slice(0, 5).map((c) => (
+                      <span
+                        key={c.name}
+                        title={c.name}
+                        className="inline-flex items-center gap-1 text-[11px] text-white/75"
+                      >
+                        <span
+                          className="w-3 h-3 rounded-full border border-white/30 shrink-0"
+                          style={{ backgroundColor: c.swatch }}
+                        />
+                        <span className="hidden md:inline">{c.name}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {activeProduct.description && (
+                <p className="text-xs sm:text-sm text-white/65 line-clamp-2 leading-relaxed">
+                  {activeProduct.description}
+                </p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                goToProduct({
+                  id: activeProduct.id,
+                  slug: activeProduct.slug ?? undefined,
+                })
+              }
+              className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#140e0b] text-xs font-extrabold uppercase tracking-wider transition-colors cursor-pointer"
+            >
+              View Product
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   )
 }
+
+export default PromoBanners

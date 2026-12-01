@@ -12,6 +12,8 @@ export type ProductSizeStock = {
   price?: number
   /** Compare-at — null = no strike-through for this variant */
   originalPrice?: number | null
+  /** Internal SKU / article number for admin inventory & order fulfillment */
+  articleNumber?: string | null
 }
 
 /** Color + image variant used for gallery / homepage swatches */
@@ -159,6 +161,14 @@ function parseSizeRows(raw: unknown): ProductSizeStock[] {
     }
     const price = parseMoney(row.price)
     const originalPrice = parseCompareAt(row.originalPrice ?? row.compareAtPrice)
+    const articleNumber =
+      typeof row.articleNumber === 'string' && row.articleNumber.trim()
+        ? row.articleNumber.trim()
+        : typeof row.articleNo === 'string' && row.articleNo.trim()
+          ? row.articleNo.trim()
+          : typeof row.sku === 'string' && row.sku.trim()
+            ? row.sku.trim()
+            : undefined
     const pricingMode = parsePricingMode(
       row,
       price !== undefined || originalPrice !== undefined || originalPrice === null
@@ -166,6 +176,7 @@ function parseSizeRows(raw: unknown): ProductSizeStock[] {
     out.push({
       label,
       pricingMode,
+      ...(articleNumber ? { articleNumber } : {}),
       ...(quantity !== undefined ? { quantity } : {}),
       ...(pricingMode === 'custom'
         ? {
@@ -281,6 +292,9 @@ export function serializeGalleryImages(variants: ProductColorVariant[]): string 
             label: s.label.trim(),
             quantity: Math.max(0, Math.floor(normalizeStock(s.quantity, 0))),
             pricingMode: mode,
+          }
+          if (typeof s.articleNumber === 'string' && s.articleNumber.trim()) {
+            row.articleNumber = s.articleNumber.trim()
           }
           if (mode === 'custom') {
             if (typeof s.price === 'number' && Number.isFinite(s.price)) {

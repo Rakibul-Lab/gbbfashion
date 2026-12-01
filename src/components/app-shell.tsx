@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useEffect, useLayoutEffect, useState } from 'react'
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useSession } from 'next-auth/react'
 import { enableStorePersistWrites, useStore } from '@/lib/store'
@@ -13,6 +13,7 @@ import { useMaintenanceMode } from '@/hooks/use-maintenance-mode'
 import { parseShopSlug } from '@/lib/shop-navigation'
 import { parseAppPath } from '@/lib/view-routes'
 import { registerAppNavigator } from '@/lib/app-navigate'
+import { getCachedSettings } from '@/lib/client-data-cache'
 import dynamic from 'next/dynamic'
 
 /** Rehydrate persisted cart before any route-driven store writes */
@@ -79,39 +80,55 @@ const LoginForm = dynamic(() => import('@/components/auth/login-form').then(m =>
 const SignupForm = dynamic(() => import('@/components/auth/signup-form').then(m => ({ default: m.SignupForm })), { loading: () => <PageLoader /> })
 const AccountView = dynamic(() => import('@/components/account-view').then(m => ({ default: m.AccountView })), { loading: () => <PageLoader /> })
 
+function LazySection({
+  children,
+  minHeight = 220,
+  id,
+}: {
+  children: ReactNode
+  minHeight?: number
+  id?: string
+}) {
+  const hostRef = useRef<HTMLDivElement>(null)
+  const [mounted, setMounted] = useState(false)
+
+  useEffect(() => {
+    if (mounted) return
+    const el = hostRef.current
+    if (!el) return
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setMounted(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: '400px 0px' }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [mounted])
+
+  if (mounted) return <>{children}</>
+  return <div id={id} ref={hostRef} style={{ minHeight }} className="scroll-mt-20" aria-hidden="true" />
+}
+
 function ProgressiveHome() {
-  const [visibleSections, setVisibleSections] = useState(1)
   const [enabled, setEnabled] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
-    fetch('/api/settings', { cache: 'no-store' })
-      .then((r) => r.json())
+    getCachedSettings()
       .then((data) => {
-        if (Array.isArray(data.homepageSections)) {
+        if (data && Array.isArray(data.homepageSections)) {
           const map: Record<string, boolean> = {}
-          for (const s of data.homepageSections) {
+          for (const s of data.homepageSections as Array<{ key: string; enabled?: boolean }>) {
             map[s.key] = s.enabled !== false
           }
           setEnabled(map)
         }
       })
       .catch(() => {})
-  }, [])
-
-  useEffect(() => {
-    const timers = [
-      setTimeout(() => setVisibleSections(2), 100),
-      setTimeout(() => setVisibleSections(3), 200),
-      setTimeout(() => setVisibleSections(4), 350),
-      setTimeout(() => setVisibleSections(5), 500),
-      setTimeout(() => setVisibleSections(6), 650),
-      setTimeout(() => setVisibleSections(7), 800),
-      setTimeout(() => setVisibleSections(8), 950),
-      setTimeout(() => setVisibleSections(9), 1100),
-      setTimeout(() => setVisibleSections(10), 1250),
-      setTimeout(() => setVisibleSections(11), 1400),
-    ]
-    return () => timers.forEach(clearTimeout)
   }, [])
 
   const show = (key: string) => enabled[key] !== false
@@ -121,26 +138,62 @@ function ProgressiveHome() {
   return (
     <>
       {show('hero') && <HeroSection />}
-      {visibleSections >= 2 && showPrimeSection && (
-        <FeaturedCollections
-          showBags={show('primeBags')}
-          showShoes={show('primeShoes')}
-        />
+      {showPrimeSection && (
+        <LazySection minHeight={360}>
+          <FeaturedCollections
+            showBags={show('primeBags')}
+            showShoes={show('primeShoes')}
+          />
+        </LazySection>
       )}
-      {visibleSections >= 3 && show('promoBanners') && <PromoBanners />}
-      {visibleSections >= 4 && showTrendSection && (
-        <NewInTrend
-          showTrend={show('newInTrend')}
-          showArrivals={show('newArrivals')}
-        />
+      {show('promoBanners') && (
+        <LazySection minHeight={420}>
+          <PromoBanners />
+        </LazySection>
       )}
-      {visibleSections >= 5 && show('stories') && <StoriesSection />}
-      {visibleSections >= 6 && show('backpackSeries') && <BackpackSeries />}
-      {visibleSections >= 7 && show('bagTheVibe') && <BagTheVibe />}
-      {visibleSections >= 8 && show('luxeLeather') && <LuxeLeatherBags />}
-      {visibleSections >= 9 && show('toteBackpack') && <ToteBackpack />}
-      {visibleSections >= 10 && show('ownItLeadIt') && <OwnItLeadIt />}
-      {visibleSections >= 11 && show('trustBar') && <TrustBar />}
+      {showTrendSection && (
+        <LazySection minHeight={380}>
+          <NewInTrend
+            showTrend={show('newInTrend')}
+            showArrivals={show('newArrivals')}
+          />
+        </LazySection>
+      )}
+      {show('stories') && (
+        <LazySection id="stories-anchor" minHeight={420}>
+          <StoriesSection />
+        </LazySection>
+      )}
+      {show('backpackSeries') && (
+        <LazySection minHeight={360}>
+          <BackpackSeries />
+        </LazySection>
+      )}
+      {show('bagTheVibe') && (
+        <LazySection minHeight={360}>
+          <BagTheVibe />
+        </LazySection>
+      )}
+      {show('luxeLeather') && (
+        <LazySection minHeight={360}>
+          <LuxeLeatherBags />
+        </LazySection>
+      )}
+      {show('toteBackpack') && (
+        <LazySection minHeight={340}>
+          <ToteBackpack />
+        </LazySection>
+      )}
+      {show('ownItLeadIt') && (
+        <LazySection minHeight={340}>
+          <OwnItLeadIt />
+        </LazySection>
+      )}
+      {show('trustBar') && (
+        <LazySection minHeight={140}>
+          <TrustBar />
+        </LazySection>
+      )}
     </>
   )
 }

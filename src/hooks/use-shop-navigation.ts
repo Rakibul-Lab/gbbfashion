@@ -37,8 +37,22 @@ export function useShopNavigation() {
   )
 
   const goHome = useCallback(() => {
+    const currentView = useStore.getState().view
     useStore.getState().setView('home', { syncUrl: false })
+
+    if (
+      currentView === 'home' &&
+      typeof window !== 'undefined' &&
+      window.location.pathname === '/'
+    ) {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+
     router.push('/')
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
   }, [router])
 
   const goToProduct = useCallback(

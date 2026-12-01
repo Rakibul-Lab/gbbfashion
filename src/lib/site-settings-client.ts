@@ -56,7 +56,7 @@ export const DEFAULT_PROMO_BANNERS: PromoBannerConfig[] = [
   {
     id: 'prime',
     title: 'The Prime Drop',
-    subtitle: 'UPTO 50% OFF',
+    subtitle: 'UPTO 50% OFF · Signature Leather',
     image: '',
     mediaType: 'image',
     mediaUrl: '',
@@ -66,13 +66,13 @@ export const DEFAULT_PROMO_BANNERS: PromoBannerConfig[] = [
   },
   {
     id: 'new',
-    title: 'Luxe Leather Bags',
-    subtitle: 'Exquisite craftsmanship meets contemporary design',
+    title: 'New Arrivals',
+    subtitle: 'Fresh styles just landed',
     image: '',
     mediaType: 'image',
     mediaUrl: '',
-    ctaLabel: 'Explore Collection',
-    linkCategory: 'women',
+    ctaLabel: 'Explore',
+    linkCategory: 'new-arrivals',
     enabled: true,
   },
 ]
@@ -83,7 +83,17 @@ export function normalizePromoBanners(
   const source =
     Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_PROMO_BANNERS
   return source.map((b, i) => {
-    const fallback = DEFAULT_PROMO_BANNERS[i] || DEFAULT_PROMO_BANNERS[0]
+    const fallback = DEFAULT_PROMO_BANNERS[i] || {
+      id: `slide-${i + 1}`,
+      title: `Showcase Item ${i + 1}`,
+      subtitle: 'Curated Collection',
+      image: '',
+      mediaType: 'image' as const,
+      mediaUrl: '',
+      ctaLabel: 'Shop Now',
+      linkCategory: 'all',
+      enabled: true,
+    }
     const rawMedia =
       typeof b.mediaUrl === 'string'
         ? b.mediaUrl.trim()
@@ -113,9 +123,9 @@ export function normalizePromoBanners(
 
 export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
   { key: 'hero', label: 'Hero banner', enabled: true },
+  { key: 'promoBanners', label: 'The Prime Drop & New Arrivals (Showcase)', enabled: true },
   { key: 'primeBags', label: 'Prime Bags', enabled: true },
   { key: 'primeShoes', label: 'Prime Shoes', enabled: true },
-  { key: 'promoBanners', label: 'Promo Banners', enabled: true },
   { key: 'newInTrend', label: 'New In Trend', enabled: true },
   { key: 'newArrivals', label: 'New Arrivals', enabled: true },
   { key: 'stories', label: 'Stories / Reels', enabled: true },
@@ -223,6 +233,69 @@ export function normalizeBagTheVibeContent(value: unknown): BagTheVibeContent {
       typeof raw.lifestyleTagline === 'string' && raw.lifestyleTagline.trim()
         ? raw.lifestyleTagline.trim()
         : DEFAULT_BAG_THE_VIBE.lifestyleTagline,
+  }
+}
+
+export type HeroBentoConfig = {
+  enabled: boolean
+  headlineLine1: string
+  headlineLine2: string
+  ctaLabel: string
+  ctaCategory: string
+  badgeText: string
+  autoFillFromCatalog: boolean
+  enabledSlots: boolean[]
+  customSlotImages: string[]
+}
+
+export const DEFAULT_HERO_BENTO: HeroBentoConfig = {
+  enabled: true,
+  headlineLine1: 'Elevate Your Style With',
+  headlineLine2: 'Bold Fashion',
+  ctaLabel: 'Explore Collections',
+  ctaCategory: 'all',
+  badgeText: 'DISCOVER OUR SIGNATURE STORY •',
+  autoFillFromCatalog: true,
+  enabledSlots: [true, true, true, true, true, true, true],
+  customSlotImages: ['', '', '', '', '', '', ''],
+}
+
+export function normalizeHeroBento(value: unknown): HeroBentoConfig {
+  const raw =
+    value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  const rawEnabled = Array.isArray(raw.enabledSlots) ? raw.enabledSlots : []
+  const enabledSlots = Array.from({ length: 7 }, (_, i) => rawEnabled[i] !== false)
+  const rawSlots = Array.isArray(raw.customSlotImages) ? raw.customSlotImages : []
+  const customSlotImages = Array.from({ length: 7 }, (_, i) => {
+    const item = rawSlots[i]
+    return typeof item === 'string' ? item.trim() : ''
+  })
+
+  return {
+    enabled: raw.enabled !== false,
+    headlineLine1:
+      typeof raw.headlineLine1 === 'string' && raw.headlineLine1.trim()
+        ? raw.headlineLine1.trim()
+        : DEFAULT_HERO_BENTO.headlineLine1,
+    headlineLine2:
+      typeof raw.headlineLine2 === 'string' && raw.headlineLine2.trim()
+        ? raw.headlineLine2.trim()
+        : DEFAULT_HERO_BENTO.headlineLine2,
+    ctaLabel:
+      typeof raw.ctaLabel === 'string' && raw.ctaLabel.trim()
+        ? raw.ctaLabel.trim()
+        : DEFAULT_HERO_BENTO.ctaLabel,
+    ctaCategory:
+      typeof raw.ctaCategory === 'string' && raw.ctaCategory.trim()
+        ? raw.ctaCategory.trim()
+        : DEFAULT_HERO_BENTO.ctaCategory,
+    badgeText:
+      typeof raw.badgeText === 'string' && raw.badgeText.trim()
+        ? raw.badgeText.trim()
+        : DEFAULT_HERO_BENTO.badgeText,
+    autoFillFromCatalog: raw.autoFillFromCatalog !== false,
+    enabledSlots,
+    customSlotImages,
   }
 }
 
