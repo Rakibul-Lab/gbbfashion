@@ -318,7 +318,10 @@ export function serializeGalleryImages(variants: ProductColorVariant[]): string 
               )
             )
 
-      const mode = v.pricingMode === 'custom' ? 'custom' : 'base'
+      // A color with sizes gets its price from those sizes — the admin form
+      // hides the color-level price fields, so never persist one here.
+      const mode =
+        v.pricingMode === 'custom' && sizes.length === 0 ? 'custom' : 'base'
       const row: Record<string, unknown> = {
         name: v.name.trim() || 'Color',
         swatch: v.swatch.trim() || '#888888',

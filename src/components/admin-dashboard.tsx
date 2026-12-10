@@ -118,6 +118,7 @@ import {
 import { OrderInvoiceDialog, type InvoiceOrder } from '@/components/order-invoice'
 import { OrderConfirmDialog } from '@/components/order-confirm-dialog'
 import { OrderExchangeView } from '@/components/order-exchange-view'
+import { AdminLiveClock } from '@/components/admin-live-clock'
 import { OrderCashReceivedDialog } from '@/components/order-cash-received-dialog'
 import { OrderReturnExchangeDialog } from '@/components/order-return-exchange-dialog'
 import { MediaLibraryModal, type MediaItem } from '@/components/media-library-modal'
@@ -715,7 +716,6 @@ export function AdminDashboard() {
       document.removeEventListener('mousedown', handleClickOutside)
     }
   }, [profileDropdownOpen])
-  const [liveClock, setLiveClock] = useState(() => new Date())
 
   const pageFromUrl = searchParams?.get('page') ?? ''
   const orderIdFromUrl = searchParams?.get('orderId') ?? ''
@@ -908,23 +908,27 @@ export function AdminDashboard() {
     load()
   }, [fetchProducts, fetchOrders, fetchReels, fetchUsers, fetchCatalogCategories])
 
-  // Live refresh for overview "today" stats
+  /**
+   * Live refresh for the overview "today" tiles.
+   *
+   * Orders only, every 30s, and paused while the tab is hidden. This used to
+   * run every second and also refetch products and broadcast
+   * `products-updated` — which wipes the shared products cache, so every
+   * component using getCachedProducts() refetched once a second too. That one
+   * timer was enough to keep the whole app, storefront included, busy.
+   * Products do not change on their own; the mutation handlers already
+   * refresh them.
+   */
   useEffect(() => {
     if (activePage !== 'overview') return
     const tick = () => {
-      void fetchProducts()
-      window.dispatchEvent(new CustomEvent('products-updated'))
+      if (document.visibilityState !== 'visible') return
       void fetchOrders()
     }
-    const interval = window.setInterval(tick, 1000)
+    const interval = window.setInterval(tick, 30_000)
     return () => window.clearInterval(interval)
-  }, [activePage, fetchProducts, fetchOrders])
+  }, [activePage, fetchOrders])
 
-  useEffect(() => {
-    if (activePage !== 'overview') return
-    const id = window.setInterval(() => setLiveClock(new Date()), 1000)
-    return () => window.clearInterval(id)
-  }, [activePage])
 
   useEffect(() => {
     const onUpdated = () => {
@@ -3239,20 +3243,7 @@ export function AdminDashboard() {
               <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-amber-300/90">
                 Live
               </p>
-              <p className="mt-0.5 text-sm font-medium tabular-nums tracking-wide text-slate-100">
-                {liveClock.toLocaleDateString(undefined, {
-                  weekday: 'short',
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                })}
-                <span className="mx-1.5 text-slate-500">·</span>
-                {liveClock.toLocaleTimeString(undefined, {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                })}
-              </p>
+              <AdminLiveClock />
             </div>
           </div>
         </div>

@@ -25,7 +25,14 @@ function normalizeCompareAt(value: number | null | undefined): number | null {
   return roundMoney(value)
 }
 
-/** Resolved pricing for a color (ignores sizes). */
+/**
+ * Resolved pricing for a color, before any size is picked.
+ *
+ * When a color has sizes, price is owned by the sizes: the admin form hides the
+ * color-level price fields, so any custom color price still sitting in the data
+ * is stale and uneditable. Ignore it and fall back to the product base price,
+ * so what the storefront shows matches what the admin can actually edit.
+ */
 export function resolveColorPricing(
   variant: ProductColorVariant | null | undefined,
   basePrice: number,
@@ -34,7 +41,7 @@ export function resolveColorPricing(
   const productPrice = normalizeBasePrice(basePrice)
   const productCompare = normalizeCompareAt(baseOriginalPrice)
 
-  if (!variant || variant.pricingMode !== 'custom') {
+  if (!variant || variant.pricingMode !== 'custom' || colorHasSizes(variant)) {
     return { price: productPrice, originalPrice: productCompare }
   }
 

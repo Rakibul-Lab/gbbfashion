@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { getServerSession } from 'next-auth'
 import { db } from '@/lib/db'
+import { authOptions } from '@/lib/auth'
 import {
   buildOrderItemProductName,
   orderItemBaseName,
@@ -15,6 +17,18 @@ import {
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
+
+/**
+ * Editing or removing a line on someone's order is admin-only, matching the
+ * POST sibling in ../route.ts. Returns the refusal response, or null to proceed.
+ */
+async function requireAdmin(): Promise<NextResponse | null> {
+  const session = await getServerSession(authOptions)
+  if (!session?.user || session.user.role !== 'admin') {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  return null
+}
 
 type ItemPatchBody = {
   productId?: unknown
@@ -69,6 +83,9 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string; itemId: string }> },
 ) {
   try {
+    const denied = await requireAdmin()
+    if (denied) return denied
+
     const { id: orderId, itemId } = await params
     const body = (await request.json()) as ItemPatchBody
     const patch = parsePatch(body)
@@ -223,6 +240,9 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string; itemId: string }> },
 ) {
   try {
+    const denied = await requireAdmin()
+    if (denied) return denied
+
     const { id: orderId, itemId } = await params
     const order = await db.order.findUnique({
       where: { id: orderId },

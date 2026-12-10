@@ -1,11 +1,25 @@
 import { db } from '@/lib/db'
 import { NextRequest, NextResponse } from 'next/server'
+import { getServerSession } from 'next-auth'
+import { authOptions } from '@/lib/auth'
 import {
   findProductByParam,
   recordRetiredSlug,
   resolveProductSlugInput,
 } from '@/lib/product-slug-db'
 import { inStockFromQuantity, normalizeStock } from '@/lib/stock'
+
+/**
+ * Writes to a product are admin-only. GET stays public — the storefront reads it.
+ * Returns null when the caller is allowed, or the response to send when not.
+ */
+async function requireAdmin(): Promise<NextResponse | null> {
+  const session = await getServerSession(authOptions)
+  if (!session?.user || session.user.role !== 'admin') {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  return null
+}
 
 export async function GET(
   _request: NextRequest,
@@ -36,6 +50,9 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const denied = await requireAdmin()
+    if (denied) return denied
+
     const { id } = await params
     const existing = await findProductByParam(id)
     if (!existing) {
@@ -93,6 +110,9 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const denied = await requireAdmin()
+    if (denied) return denied
+
     const { id } = await params
     const existing = await findProductByParam(id)
     if (!existing) {
@@ -105,7 +125,7 @@ export async function DELETE(
     console.error('Product DELETE error:', error)
     const message =
       error instanceof Error && /foreign key constraint/i.test(error.message)
-        ? 'Cannot delete this product yet. Run prisma/product-delete-set-null.sql on the database, then try again.'
+        ? 'Cannot delete this product yet. Run deploy/upgrade-production-foreign-keys.sql on the database, then try again.'
         : 'Failed to delete product'
     return NextResponse.json({ error: message }, { status: 500 })
   }
