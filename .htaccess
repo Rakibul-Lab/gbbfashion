@@ -6,6 +6,21 @@ PassengerAppType node
 PassengerStartupFile server.js
 # DO NOT REMOVE. CLOUDLINUX PASSENGER CONFIGURATION END
 
+# Keep one Node process alive at all times.
+#
+# Without this, Passenger shuts the app down when it goes quiet and boots it
+# again on the next request. Booting the Next.js standalone server plus the
+# Prisma client takes about 19.5 seconds on this host, and whichever visitor
+# triggers it waits the whole time - usually long enough for the browser to
+# give up and show "This page couldn't load".
+#
+# Measured on the live site: three separate requests took 19376ms, 19397ms and
+# 19684ms, while every other request in the same run completed in 109-219ms.
+PassengerMinInstances 1
+
+# Do not show Passenger's stack-trace page to customers if the app fails.
+PassengerFriendlyErrorPages off
+
 # Optional: set secrets in cPanel Node App UI instead of putting passwords here.
 # Uncomment and fill if Passenger does not load .env:
 # PassengerEnvVar DATABASE_URL "mysql://USER:PASSWORD@127.0.0.1:3306/DB_NAME"

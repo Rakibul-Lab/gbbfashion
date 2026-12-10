@@ -2,6 +2,11 @@ import type { NextConfig } from 'next'
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  // `next build` and `next dev` otherwise share .next, so a build run while the
+  // dev server is up overwrites BUILD_ID/static/manifests underneath it and the
+  // dev server starts failing requests. Set NEXT_DIST_DIR to build into a
+  // throwaway directory instead. Unset (CI, deploys) it stays '.next'.
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   typescript: {
     ignoreBuildErrors: true,
   },
