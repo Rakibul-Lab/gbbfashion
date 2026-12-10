@@ -22,7 +22,12 @@ import { productThumbClass } from '@/lib/product-image'
 import { PAYMENT_METHODS } from '@/lib/payment'
 import { isValidBdMobile } from '@/lib/phone'
 import { FreeDeliveryProgress } from '@/components/free-delivery-progress'
+import { CodTermsDialog } from '@/components/cod-terms-dialog'
 import { cartItemsToGtm, trackBeginCheckout } from '@/lib/gtm'
+import {
+  CheckoutOtpDialog,
+  type VerifiedCheckoutPayload,
+} from '@/components/checkout-otp-step'
 
 interface CheckoutProfile {
   name: string
@@ -61,6 +66,9 @@ export function CheckoutView() {
   const { freeDeliveryMin, getShipping } = useStoreCommerce()
   const [loading, setLoading] = useState(false)
   const [profileLoaded, setProfileLoaded] = useState(false)
+  const [smsVerificationEnabled, setSmsVerificationEnabled] = useState(false)
+  const [codTermsEnabled, setCodTermsEnabled] = useState(false)
+  const [codTermsOpen, setCodTermsOpen] = useState(false)
   const paymentMethod = PAYMENT_METHODS.COD
 
   const subtotal = cartTotal()
@@ -69,6 +77,31 @@ export function CheckoutView() {
 
   const [form, setForm] = useState<CheckoutForm>(emptyForm)
   const [errors, setErrors] = useState<Record<string, string>>({})
+
+  /** Set once checkout has been recorded and is waiting on an SMS code. */
+  const [otpChallenge, setOtpChallenge] = useState<{
+    orderId: string
+    phoneMasked: string
+    expiresAt: string
+    resendCooldownSeconds: number
+  } | null>(null)
+
+  /** Public flag only — the gateway credentials never leave the server. */
+  useEffect(() => {
+    let cancelled = false
+    fetch('/api/settings', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setSmsVerificationEnabled(Boolean(data.smsVerificationEnabled))
+          setCodTermsEnabled(Boolean(data.codTermsEnabled))
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     if (cart.length === 0) return
@@ -152,6 +185,65 @@ export function CheckoutView() {
     return Object.keys(errs).length === 0
   }
 
+  /**
+   * Shared tail of both checkout paths: the plain one, and the SMS one after
+   * the code is accepted. Only reached once the order genuinely exists.
+   */
+  const completeOrder = (data: {
+    order?: { id?: string }
+    id?: string
+    invoiceEmailSent?: boolean
+    invoiceEmailQueued?: boolean
+  }) => {
+    // Keep client session user in sync with profile updates from checkout (never overwrite admin account!)
+    if (user && user.role !== 'admin') {
+      setUser({
+        ...user,
+        name: user.name || form.customerName.trim(),
+      })
+    }
+
+    const order = data.order || data
+
+    setOrderId(order.id as string)
+    setOtpChallenge(null)
+    clearCart()
+    setView('confirmation')
+    setLoading(false)
+
+    if (data.invoiceEmailSent) {
+      toast.success('Order placed — invoice emailed to you')
+    } else if (data.invoiceEmailQueued && form.customerEmail.trim()) {
+      toast.success('Order placed — invoice will be emailed shortly')
+    } else if (form.customerEmail.trim()) {
+      toast.success(
+        user ? 'Order placed — profile updated' : 'Order placed successfully'
+      )
+      toast.message('Invoice email could not be sent right now. You can still download it later.')
+    } else {
+      toast.success(user ? 'Order placed — profile updated' : 'Order placed successfully')
+    }
+  }
+
+  /**
+   * Entry point for the Place Order button.
+   *
+   * Validation runs first so the shopper is never asked to agree to the terms
+   * and then bounced back for a missing field. With the terms pop-up on, the
+   * order is only submitted after they tick the box and confirm.
+   */
+  const requestPlaceOrder = () => {
+    if (!validate()) {
+      toast.error('Please fill in all required fields correctly')
+      return
+    }
+    if (codTermsEnabled) {
+      setCodTermsOpen(true)
+      return
+    }
+    void handleSubmit()
+  }
+
   const handleSubmit = async () => {
     if (!validate()) {
       toast.error('Please fill in all required fields correctly')
@@ -191,34 +283,21 @@ export function CheckoutView() {
         throw new Error(data.error || 'Failed to create order')
       }
 
-      // Keep client session user in sync with profile updates from checkout (never overwrite admin account!)
-      if (user && user.role !== 'admin') {
-        setUser({
-          ...user,
-          name: user.name || form.customerName.trim(),
+      // SMS verification is switched on: nothing is placed yet. The cart stays
+      // intact and we hand the customer the code prompt instead.
+      if (data.smsRequired) {
+        setOtpChallenge({
+          orderId: String(data.orderId),
+          phoneMasked: String(data.phoneMasked || 'your number'),
+          expiresAt: String(data.expiresAt),
+          resendCooldownSeconds: Number(data.resendCooldownSeconds) || 60,
         })
+        setLoading(false)
+        toast.message('Almost done — enter the code we just sent you')
+        return
       }
 
-      const order = data.order || data
-
-      setOrderId(order.id)
-      clearCart()
-      setView('confirmation')
-      setLoading(false)
-      if (data.invoiceEmailSent) {
-        toast.success('Order placed — invoice emailed to you')
-      } else if (data.invoiceEmailQueued && form.customerEmail.trim()) {
-        toast.success(
-          user ? 'Order placed — invoice will be emailed shortly' : 'Order placed — invoice will be emailed shortly'
-        )
-      } else if (form.customerEmail.trim()) {
-        toast.success(
-          user ? 'Order placed — profile updated' : 'Order placed successfully'
-        )
-        toast.message('Invoice email could not be sent right now. You can still download it later.')
-      } else {
-        toast.success(user ? 'Order placed — profile updated' : 'Order placed successfully')
-      }
+      completeOrder(data)
     } catch (error) {
       console.error(error)
       toast.error(
@@ -244,7 +323,9 @@ export function CheckoutView() {
     setView('account')
   }
 
-  const ctaLabel = `Place COD order — ${format(total)}`
+  const ctaLabel = smsVerificationEnabled
+    ? `Verify & place order — ${format(total)}`
+    : `Place COD order — ${format(total)}`
 
   if (!profileLoaded) {
     return (
@@ -349,6 +430,10 @@ export function CheckoutView() {
                     />
                     {errors.customerPhone ? (
                       <p className="text-xs text-red-500">{errors.customerPhone}</p>
+                    ) : smsVerificationEnabled ? (
+                      <p className="text-xs text-emerald-700">
+                        We will text a 6-digit code to this number to confirm your order.
+                      </p>
                     ) : (
                       <p className="text-xs text-slate-400">
                         {user
@@ -524,7 +609,7 @@ export function CheckoutView() {
                 <Button
                   size="lg"
                   className="w-full mt-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-lg shadow-slate-500/25"
-                  onClick={() => void handleSubmit()}
+                  onClick={requestPlaceOrder}
                   disabled={loading || cart.length === 0}
                 >
                   {loading ? (
@@ -541,6 +626,38 @@ export function CheckoutView() {
           </motion.div>
         </div>
       </div>
+
+      {/* COD terms gate — the order is submitted only on agreement. */}
+      <CodTermsDialog
+        open={codTermsOpen}
+        submitting={loading}
+        onCancel={() => setCodTermsOpen(false)}
+        onAgree={() => {
+          setCodTermsOpen(false)
+          void handleSubmit()
+        }}
+      />
+
+      {/* Verification is a modal so it can't be missed, on any screen size. */}
+      {otpChallenge ? (
+        <CheckoutOtpDialog
+          orderId={otpChallenge.orderId}
+          phoneMasked={otpChallenge.phoneMasked}
+          expiresAt={otpChallenge.expiresAt}
+          resendCooldownSeconds={otpChallenge.resendCooldownSeconds}
+          onVerified={(payload: VerifiedCheckoutPayload) => {
+            toast.success('Mobile number verified')
+            completeOrder(payload as Parameters<typeof completeOrder>[0])
+          }}
+          onAbandon={() => {
+            setOtpChallenge(null)
+            toast.error('Order not placed — mobile number was not verified', {
+              description:
+                'Your cart is still here. Place the order again whenever you are ready.',
+            })
+          }}
+        />
+      ) : null}
     </section>
   )
 }

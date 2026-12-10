@@ -5,13 +5,14 @@ import { whatsappChatUrl } from '@/lib/site-settings-client'
 import { WhatsAppIconButton } from '@/components/whatsapp-icon'
 
 export function WhatsAppFloat() {
-  const { whatsappNumber, whatsappIconId, whatsappIconUrl } = useStoreCommerce()
+  const { whatsappEnabled, whatsappNumber, whatsappIconId, whatsappIconUrl } =
+    useStoreCommerce()
   const href = whatsappChatUrl(
     whatsappNumber,
     'Hi GBB Fashion! I have a question about your products.'
   )
 
-  if (!whatsappNumber) return null
+  if (!whatsappEnabled || !whatsappNumber) return null
 
   return (
     <a

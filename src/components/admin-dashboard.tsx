@@ -65,6 +65,9 @@ import {
   ShoppingCart,
   Users,
   Home,
+  ExternalLink,
+  Lock,
+  ShieldCheck,
   LogOut,
   Plus,
   Pencil,
@@ -106,9 +109,15 @@ import {
   PackagePlus,
   CalendarClock,
   Code,
+  Smartphone,
+  Send,
+  Copy,
+  Eye,
+  EyeOff,
 } from 'lucide-react'
 import { OrderInvoiceDialog, type InvoiceOrder } from '@/components/order-invoice'
 import { OrderConfirmDialog } from '@/components/order-confirm-dialog'
+import { OrderExchangeView } from '@/components/order-exchange-view'
 import { OrderCashReceivedDialog } from '@/components/order-cash-received-dialog'
 import { OrderReturnExchangeDialog } from '@/components/order-return-exchange-dialog'
 import { MediaLibraryModal, type MediaItem } from '@/components/media-library-modal'
@@ -141,6 +150,10 @@ import {
   DEFAULT_DEVELOPER_CREDIT,
   DEFAULT_WHATSAPP_ICON_ID,
   DEFAULT_WHATSAPP_ICON_URL,
+  DEFAULT_WHATSAPP_ENABLED,
+  DEFAULT_COD_TERMS_ENABLED,
+  COD_TERMS_MESSAGE,
+  COD_TERMS_CONSENT,
   DEFAULT_WHATSAPP_NUMBER,
   WHATSAPP_ICON_PRESETS,
   type WhatsAppIconId,
@@ -157,15 +170,31 @@ import {
   normalizeMaintenanceSettings,
   type MaintenanceSettings,
 } from '@/lib/maintenance-settings'
+import {
+  DEFAULT_SMS_SETTINGS,
+  OTP_EXPIRY_MAX_MINUTES,
+  OTP_EXPIRY_MIN_MINUTES,
+  SMS_PRESET_DEFAULTS,
+  clampOtpExpiryMinutes,
+  normalizeSmsSettings,
+  type SmsGatewayPreset,
+  type SmsHttpMethod,
+  type SmsPhoneFormat,
+  type SmsSettings,
+} from '@/lib/sms-settings'
 import { broadcastMaintenance } from '@/hooks/use-maintenance-mode'
 import { WhatsAppIconButton } from '@/components/whatsapp-icon'
 import {
   PAYMENT_METHODS,
   PAYMENT_STATUS,
-  orderLineSubtotal,
   paymentMethodLabel,
   paymentStatusLabel,
 } from '@/lib/payment'
+import { lineNet, orderTotals } from '@/lib/order-money'
+import {
+  orderStatusLabel,
+  PARTIAL_DELIVERY_STATUS,
+} from '@/lib/order-status'
 import {
   resolveOrderItemColor,
   resolveOrderItemSize,
@@ -212,6 +241,8 @@ interface OrderItem {
   productName: string
   quantity: number
   price: number
+  /** Discount for this whole line (not per unit). */
+  discount?: number | null
 }
 
 interface OrderReturnItem {
@@ -248,6 +279,8 @@ interface Order {
   state?: string
   zipCode?: string
   totalAmount: number
+  /** Order-level discount, on top of any per-item discounts. */
+  discount?: number | null
   status: string
   paymentMethod?: string
   paymentStatus?: string
@@ -255,10 +288,84 @@ interface Order {
   sslBankTranId?: string | null
   transactionId?: string | null
   paidAt?: string | null
+  /** SMS OTP checkout verification — see src/lib/checkout-sms.ts */
+  smsVerificationRequired?: boolean
+  smsVerified?: boolean
+  smsVerifiedAt?: string | null
+  smsVerifiedPhone?: string | null
+  smsFailReason?: string | null
+  smsOtpSendCount?: number
   items: OrderItem[]
   returns?: OrderReturnRecord[]
   createdAt: string
   updatedAt?: string
+}
+
+/** Human label for why a checkout never passed phone verification. */
+const smsFailReasonLabels: Record<string, string> = {
+  expired: 'Code expired',
+  wrong_code: 'Wrong code',
+  abandoned: 'Never completed',
+  gateway_error: 'SMS never sent',
+  out_of_stock: 'Sold out',
+  blocked: 'Too many tries',
+}
+
+/**
+ * One glance should tell an admin whether an order cleared phone verification.
+ * `sms_pending` is the important one: that row is NOT a sale.
+ */
+function OrderSmsBadge({ order }: { order: Order }) {
+  const verified = Boolean(order.smsVerified)
+
+  if (verified) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200">
+        <CheckCircle2 className="h-3 w-3" />
+        Verified
+      </span>
+    )
+  }
+
+  // Placed before the feature existed / while it was switched off — saying
+  // "not verified" here would be noise, not information.
+  if (!order.smsVerificationRequired && order.status !== 'sms_pending') {
+    return <span className="text-xs text-slate-300">—</span>
+  }
+
+  if (order.status === 'sms_pending') {
+    return (
+      <span className="inline-flex flex-col items-start gap-0.5">
+        <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700 ring-1 ring-rose-200">
+          <X className="h-3 w-3" />
+          Not verified
+        </span>
+        {order.smsFailReason ? (
+          <span className="text-[10px] text-slate-400">
+            {smsFailReasonLabels[order.smsFailReason] || order.smsFailReason}
+          </span>
+        ) : (
+          <span className="text-[10px] text-slate-400">Awaiting code</span>
+        )}
+      </span>
+    )
+  }
+
+  // Real order that got through without a code (gateway outage fail-open, or
+  // an order placed before verification was switched on).
+  return (
+    <span className="inline-flex flex-col items-start gap-0.5">
+      <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-amber-200">
+        <X className="h-3 w-3" />
+        Not verified
+      </span>
+      {order.smsFailReason ? (
+        <span className="text-[10px] text-slate-400">
+          {smsFailReasonLabels[order.smsFailReason] || order.smsFailReason}
+        </span>
+      ) : null}
+    </span>
+  )
 }
 
 interface Reel {
@@ -297,6 +404,8 @@ type AdminPage =
   | 'users'
   | 'profile'
   | 'settings'
+  | 'order-confirm'
+  | 'order-exchange'
 
 const ADMIN_PAGES = new Set<AdminPage>([
   'overview',
@@ -308,6 +417,8 @@ const ADMIN_PAGES = new Set<AdminPage>([
   'users',
   'profile',
   'settings',
+  'order-confirm',
+  'order-exchange',
 ])
 
 function parseAdminPage(raw: string | null | undefined): AdminPage {
@@ -317,6 +428,16 @@ function parseAdminPage(raw: string | null | undefined): AdminPage {
 
 function adminPathForPage(page: AdminPage) {
   return page === 'overview' ? '/admin' : `/admin?page=${encodeURIComponent(page)}`
+}
+
+/** Deep link to the full-page order confirm view. */
+function adminPathForOrderConfirm(orderId: string) {
+  return `/admin?page=order-confirm&orderId=${encodeURIComponent(orderId)}`
+}
+
+/** Deep link to the full-page exchange manager. */
+function adminPathForOrderExchange(orderId: string) {
+  return `/admin?page=order-exchange&orderId=${encodeURIComponent(orderId)}`
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -331,6 +452,8 @@ const statusColors: Record<string, string> = {
   returned: 'bg-violet-100 text-violet-700',
   exchanged: 'bg-orange-100 text-orange-800',
   cancelled: 'bg-red-100 text-red-700',
+  sms_pending: 'bg-rose-100 text-rose-700',
+  [PARTIAL_DELIVERY_STATUS]: 'bg-sky-100 text-sky-800',
 }
 
 function orderItemBaseName(productName: string): string {
@@ -435,6 +558,8 @@ function orderMatchesSearch(order: Order, q: string): boolean {
     order.customerPhone.toLowerCase().includes(q) ||
     order.status.toLowerCase().includes(q) ||
     (order.paymentStatus ?? '').toLowerCase().includes(q) ||
+    (order.smsVerified ? 'verified' : 'not verified').includes(q) ||
+    (order.smsVerifiedPhone ?? '').toLowerCase().includes(q) ||
     String(order.totalAmount).includes(q) ||
     variantSummary.colors.some((c) => c.toLowerCase().includes(q)) ||
     variantSummary.sizes.some((s) => s.toLowerCase().includes(q)) ||
@@ -545,14 +670,11 @@ export function AdminDashboard() {
   const router = useRouter()
   const searchParams = useSearchParams()
 
-  // Navigation — restored from /admin?page=… on refresh
-  const [activePage, setActivePageState] = useState<AdminPage>(() =>
-    parseAdminPage(
-      typeof window !== 'undefined'
-        ? new URLSearchParams(window.location.search).get('page')
-        : null
-    )
-  )
+  // Navigation — restored from /admin?page=… on refresh.
+  // Start from the server-safe default and let the effect below apply the URL,
+  // otherwise the server renders "overview" while the client renders "orders"
+  // on first pass and React reports a hydration mismatch.
+  const [activePage, setActivePageState] = useState<AdminPage>('overview')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
 
@@ -596,6 +718,7 @@ export function AdminDashboard() {
   const [liveClock, setLiveClock] = useState(() => new Date())
 
   const pageFromUrl = searchParams?.get('page') ?? ''
+  const orderIdFromUrl = searchParams?.get('orderId') ?? ''
 
   const goToPage = useCallback(
     (page: AdminPage) => {
@@ -610,6 +733,24 @@ export function AdminDashboard() {
     [router]
   )
 
+  /** Open the full-page confirm view for an order (replaces the old modal). */
+  const openOrderConfirmPage = useCallback(
+    (orderId: string) => {
+      setActivePageState('order-confirm')
+      router.push(adminPathForOrderConfirm(orderId), { scroll: false })
+    },
+    [router]
+  )
+
+  /** Open the full-page exchange manager for an order. */
+  const openOrderExchangePage = useCallback(
+    (orderId: string) => {
+      setActivePageState('order-exchange')
+      router.push(adminPathForOrderExchange(orderId), { scroll: false })
+    },
+    [router]
+  )
+
   useEffect(() => {
     const fromUrl = parseAdminPage(pageFromUrl)
     setActivePageState((prev) => (prev === fromUrl ? prev : fromUrl))
@@ -618,6 +759,9 @@ export function AdminDashboard() {
   // Data
   const [products, setProducts] = useState<Product[]>([])
   const [orders, setOrders] = useState<Order[]>([])
+  /** Bulk cleanup of stale, never-verified checkout attempts */
+  const [clearUnverifiedOpen, setClearUnverifiedOpen] = useState(false)
+  const [clearingUnverified, setClearingUnverified] = useState(false)
   const [reels, setReels] = useState<Reel[]>([])
   const [users, setUsers] = useState<User[]>([])
   const [catalogCategories, setCatalogCategories] = useState<CatalogCategory[]>([])
@@ -663,12 +807,16 @@ export function AdminDashboard() {
   const [draftOrderStatuses, setDraftOrderStatuses] = useState<Record<string, string>>({})
   const [savingOrderId, setSavingOrderId] = useState<string | null>(null)
   const [invoiceOrder, setInvoiceOrder] = useState<InvoiceOrder | null>(null)
-  const [confirmOrder, setConfirmOrder] = useState<Order | null>(null)
+  // The confirm view is a full page now, driven by ?orderId= rather than state,
+  // so a refresh or a pasted link lands back on the same order.
   const [cashReceivedOrder, setCashReceivedOrder] = useState<Order | null>(null)
   const [returnExchangeOrder, setReturnExchangeOrder] = useState<Order | null>(null)
   const orderTableScrollRef = useRef<HTMLDivElement | null>(null)
   const hasOrderTableDraggedRef = useRef(false)
   const [isOrderTableDragging, setIsOrderTableDragging] = useState(false)
+
+  /** Order awaiting confirmation to be sent back to Exchanging. */
+  const [reopenExchangeOrder, setReopenExchangeOrder] = useState<Order | null>(null)
 
   // Delete confirmation
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
@@ -676,10 +824,20 @@ export function AdminDashboard() {
 
   // ─── Data fetching ─────────────────────────────────────────────────────────
 
+  // no-store on every admin read: these endpoints send public Cache-Control
+  // headers for the storefront, so without it the browser can serve a cached
+  // copy and the admin shows stale stock right after a mutation.
   const fetchProducts = useCallback(async () => {
     try {
-      const res = await fetch('/api/products')
+      const res = await fetch('/api/products', { cache: 'no-store' })
       const data = await res.json()
+      // A failed request answers with { error }, not a list. Assigning that
+      // would crash every `products.filter(...)` on the dashboard, so keep the
+      // last good list and surface the failure in the console instead.
+      if (!res.ok || !Array.isArray(data)) {
+        console.error('Products fetch failed', data)
+        return
+      }
       setProducts(data)
     } catch (error) {
       console.error(error)
@@ -702,8 +860,12 @@ export function AdminDashboard() {
 
   const fetchReels = useCallback(async () => {
     try {
-      const res = await fetch('/api/reels')
+      const res = await fetch('/api/reels', { cache: 'no-store' })
       const data = await res.json()
+      if (!res.ok || !Array.isArray(data)) {
+        console.error('Reels fetch failed', data)
+        return
+      }
       setReels(data)
     } catch (error) {
       console.error(error)
@@ -712,7 +874,7 @@ export function AdminDashboard() {
 
   const fetchUsers = useCallback(async () => {
     try {
-      const res = await fetch('/api/users')
+      const res = await fetch('/api/users', { cache: 'no-store' })
       const data = await res.json()
       if (Array.isArray(data)) setUsers(data)
     } catch (error) {
@@ -751,6 +913,7 @@ export function AdminDashboard() {
     if (activePage !== 'overview') return
     const tick = () => {
       void fetchProducts()
+      window.dispatchEvent(new CustomEvent('products-updated'))
       void fetchOrders()
     }
     const interval = window.setInterval(tick, 1000)
@@ -800,14 +963,44 @@ export function AdminDashboard() {
 
   // ─── Stats ─────────────────────────────────────────────────────────────────
 
-  const isCancelledOrder = (o: Order) =>
-    (o.status || '').toLowerCase().trim() === 'cancelled'
+  /**
+   * Orders that must not count as sales: cancelled ones, plus sneaky
+   * `sms_pending` rows — a checkout that never passed phone verification is a
+   * captured lead, not revenue.
+   */
+  const isExcludedFromStats = (o: Order) => {
+    const status = (o.status || '').toLowerCase().trim()
+    return status === 'cancelled' || status === 'sms_pending'
+  }
 
-  const activeOrders = orders.filter((o) => !isCancelledOrder(o))
+  const activeOrders = orders.filter((o) => !isExcludedFromStats(o))
+
+  /**
+   * Revenue actually kept from an order.
+   *
+   * `totalAmount` is the invoiced value and does not move when goods come back,
+   * so refunds from COMPLETED returns are subtracted here — otherwise a fully
+   * returned order still reads as a full sale. Exchange records are skipped on
+   * purpose: their refundAmount is a price *adjustment* that confirm has
+   * already applied to totalAmount, so deducting it would double-count.
+   */
+  const netOrderRevenue = (o: Order) => {
+    // Partial delivery: totalAmount is already just the courier fee, and no
+    // return refund applies to it.
+    if (o.status === PARTIAL_DELIVERY_STATUS) {
+      return orderTotals(o).total
+    }
+    const refunded = (o.returns || []).reduce((sum, r) => {
+      if (r.status !== RETURN_RECORD_STATUS.COMPLETED) return sum
+      if (r.type !== 'return') return sum
+      return sum + (Number(r.refundAmount) || 0)
+    }, 0)
+    return Math.max(0, Math.round((o.totalAmount - refunded) * 100) / 100)
+  }
 
   const totalProducts = products.length
   const totalOrders = activeOrders.length
-  const totalRevenue = activeOrders.reduce((sum, o) => sum + o.totalAmount, 0)
+  const totalRevenue = activeOrders.reduce((sum, o) => sum + netOrderRevenue(o), 0)
   const totalUsers = users.length
 
   const isSameLocalDay = (iso: string | undefined, now = new Date()) => {
@@ -823,10 +1016,10 @@ export function AdminDashboard() {
 
   const todayProducts = products.filter((p) => isSameLocalDay(p.createdAt)).length
   const todaysOrdersList = orders.filter((o) => isSameLocalDay(o.createdAt))
-  const todayOrders = todaysOrdersList.filter((o) => !isCancelledOrder(o)).length
+  const todayOrders = todaysOrdersList.filter((o) => !isExcludedFromStats(o)).length
   const todayRevenue = todaysOrdersList
-    .filter((o) => !isCancelledOrder(o))
-    .reduce((sum, o) => sum + o.totalAmount, 0)
+    .filter((o) => !isExcludedFromStats(o))
+    .reduce((sum, o) => sum + netOrderRevenue(o), 0)
   const todayDelivered = orders.filter(
     (o) =>
       o.status === 'delivered' &&
@@ -835,10 +1028,19 @@ export function AdminDashboard() {
 
   const revenueByCategory = categoryOptions.map((cat) => {
     const catProducts = products.filter((p) => p.category === cat.value)
-    const catOrders = activeOrders.filter((o) =>
-      o.items.some((item) => catProducts.some((p) => p.id === item.productId))
-    )
-    const revenue = catOrders.reduce((s, o) => s + o.totalAmount, 0)
+    const catProductIds = new Set(catProducts.map((p) => p.id))
+    // Only this category's own lines count. Summing whole order totals would
+    // credit an order that spans two categories fully to both of them.
+    const revenue = activeOrders.reduce((sum, o) => {
+      // Partial-delivery goods came back, so they are not category sales.
+      if (o.status === PARTIAL_DELIVERY_STATUS) return sum
+      return (
+        sum +
+        o.items
+          .filter((item) => item.productId && catProductIds.has(item.productId))
+          .reduce((lineSum, item) => lineSum + lineNet(item), 0)
+      )
+    }, 0)
     return {
       name: cat.label.split(' ')[0],
       products: catProducts.length,
@@ -860,19 +1062,72 @@ export function AdminDashboard() {
     )
   }, [products, overviewDatePreset, overviewDateFrom, overviewDateTo])
 
+  /**
+   * Cancelled orders for the same date range. Built from `orders`, not
+   * `activeOrders`, because cancellations are filtered out of that list.
+   * Strictly `cancelled`: sms_pending never became an order, and partial
+   * delivery still earned its courier fee.
+   */
+  const overviewCancelledOrders = useMemo(() => {
+    return orders.filter(
+      (o) =>
+        o.status === 'cancelled' &&
+        orderMatchesDateRange(
+          o.createdAt,
+          overviewDatePreset,
+          overviewDateFrom,
+          overviewDateTo
+        )
+    )
+  }, [orders, overviewDatePreset, overviewDateFrom, overviewDateTo])
+
   // Overview metrics derived from filtered data
   const overviewProductCount = overviewFilteredProducts.length
   const overviewOrderCount = overviewFilteredOrders.length
-  const overviewRevenue = overviewFilteredOrders.reduce((sum, o) => sum + o.totalAmount, 0)
+  const overviewRevenue = overviewFilteredOrders.reduce(
+    (sum, o) => sum + netOrderRevenue(o),
+    0
+  )
   const overviewItemsSold = overviewFilteredOrders.reduce(
+    // Partial-delivery goods were never kept by the customer, so they are not
+    // units sold even though the order still earns its delivery charge.
+    (sum, o) =>
+      o.status === PARTIAL_DELIVERY_STATUS
+        ? sum
+        : sum + o.items.reduce((iSum, it) => iSum + (it.quantity || 1), 0),
+    0
+  )
+  // Via orderTotals so discounts are accounted for. Inferring shipping as
+  // (total − subtotal) yields (shipping − discounts) on a discounted order,
+  // which clamps to zero and under-reports delivery income.
+  const overviewDeliveryCharges = overviewFilteredOrders.reduce(
+    (sum, o) => sum + orderTotals(o).shipping,
+    0
+  )
+
+  /**
+   * The slice of the delivery total that came from partial deliveries — the
+   * goods went back but the courier fee stood, so for those orders the fee is
+   * the entire amount collected. Already inside overviewDeliveryCharges; shown
+   * separately so the figure can be reconciled at a glance.
+   */
+  const overviewPartialDeliveryCharges = overviewFilteredOrders.reduce(
+    (sum, o) =>
+      o.status === PARTIAL_DELIVERY_STATUS ? sum + orderTotals(o).shipping : sum,
+    0
+  )
+  const overviewPartialDeliveryCount = overviewFilteredOrders.filter(
+    (o) => o.status === PARTIAL_DELIVERY_STATUS
+  ).length
+
+  const overviewCancelledCount = overviewCancelledOrders.length
+  const overviewCancelledItems = overviewCancelledOrders.reduce(
     (sum, o) => sum + o.items.reduce((iSum, it) => iSum + (it.quantity || 1), 0),
     0
   )
-  const overviewDeliveryCharges = overviewFilteredOrders.reduce((sum, o) => {
-    const itemSubtotal = orderLineSubtotal(o.items)
-    const diff = Math.max(0, o.totalAmount - itemSubtotal)
-    return sum + diff
-  }, 0)
+
+  /** Revenue excluding the courier fee — what the goods actually earned. */
+  const overviewNetRevenue = overviewRevenue - overviewDeliveryCharges
 
   // Sorted recent orders for Overview
   const overviewRecentOrders = useMemo(() => {
@@ -1312,7 +1567,7 @@ export function AdminDashboard() {
       })
       if (!res.ok) throw new Error()
       toast.success('Order confirmed')
-      setConfirmOrder(null)
+      goToPage('orders')
       setDraftOrderStatuses((prev) => {
         const next = { ...prev }
         delete next[orderId]
@@ -1336,14 +1591,22 @@ export function AdminDashboard() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
       })
-      if (!res.ok) throw new Error()
       const updated = await res.json().catch(() => null)
+      if (!res.ok) {
+        throw new Error(
+          typeof updated?.error === 'string' ? updated.error : 'Failed to update order'
+        )
+      }
       toast.success(
-        status === 'delivered'
-          ? 'Order marked delivered'
-          : status === 'cancelled'
-            ? 'Order cancelled'
-            : 'Order status saved'
+        updated?.stockRestored
+          ? 'Order cancelled — stock restored to inventory'
+          : updated?.stockDeducted
+            ? 'Order re-opened — stock deducted from inventory'
+            : status === 'delivered'
+              ? 'Order marked delivered'
+              : status === 'cancelled'
+                ? 'Order cancelled'
+                : 'Order status saved'
       )
       setDraftOrderStatuses((prev) => {
         const next = { ...prev }
@@ -1359,8 +1622,8 @@ export function AdminDashboard() {
       }
       fetchProducts()
       window.dispatchEvent(new CustomEvent('products-updated'))
-    } catch {
-      toast.error('Failed to update order')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update order')
     } finally {
       setSavingOrderId(null)
     }
@@ -1431,6 +1694,7 @@ export function AdminDashboard() {
         fetchOrders()
       }
       void fetchProducts()
+      window.dispatchEvent(new CustomEvent('products-updated'))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to confirm')
     } finally {
@@ -1471,11 +1735,62 @@ export function AdminDashboard() {
     }
   }
 
+  /**
+   * Send a completed exchange back to the exchanging tab. The API reverses the
+   * confirm exactly — stock both ways and the pre-exchange total — so this is
+   * worth confirming before it runs.
+   */
+  const handleReopenExchange = async (order: Order) => {
+    const completed = (order.returns || []).find(
+      (r) => r.type === 'exchange' && r.status === RETURN_RECORD_STATUS.COMPLETED
+    )
+    if (!completed) {
+      toast.error('No completed exchange found for this order')
+      return
+    }
+    setReopenExchangeOrder(null)
+    setSavingOrderId(order.id)
+    try {
+      const res = await fetch(
+        `/api/orders/${order.id}/returns/${completed.id}/reopen`,
+        { method: 'POST' }
+      )
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Failed to reopen exchange'
+        )
+      }
+      toast.success('Exchange reopened — order moved back to Exchanging')
+      if (data.order) {
+        setOrders((prev) =>
+          prev.map((o) => (o.id === data.order.id ? { ...o, ...data.order } : o))
+        )
+      } else {
+        fetchOrders()
+      }
+      void fetchProducts()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to reopen exchange')
+    } finally {
+      setSavingOrderId(null)
+    }
+  }
+
   const handleDeleteOrder = async (id: string) => {
     try {
       const res = await fetch(`/api/orders/${id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error()
-      toast.success('Order deleted')
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        throw new Error(
+          typeof data?.error === 'string' ? data.error : 'Failed to delete order'
+        )
+      }
+      toast.success(
+        data?.stockRestored
+          ? 'Order deleted — stock restored to inventory'
+          : 'Order deleted'
+      )
       if (invoiceOrder?.id === id) setInvoiceOrder(null)
       if (expandedOrder === id) setExpandedOrder(null)
       setDraftOrderStatuses((prev) => {
@@ -1484,17 +1799,14 @@ export function AdminDashboard() {
         return next
       })
       fetchOrders()
-    } catch {
-      toast.error('Failed to delete order')
+      fetchProducts()
+      window.dispatchEvent(new CustomEvent('products-updated'))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to delete order')
     }
   }
 
   // ─── Logout / leave admin ──────────────────────────────────────────────────
-
-  const goToWebsite = () => {
-    setView('home', { replace: true, syncUrl: false })
-    router.replace('/')
-  }
 
   const handleLogout = async () => {
     await signOut({ redirect: false })
@@ -1624,7 +1936,13 @@ export function AdminDashboard() {
   const handleOrderTableMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
     const target = e.target as HTMLElement
-    if (target.closest('button, a, input, select, textarea, [role="button"], [role="combobox"]')) {
+    // [data-no-drag] opts a region out of drag-to-scroll. Without it, dragging
+    // across text to select it is swallowed as a horizontal scroll instead.
+    if (
+      target.closest(
+        'button, a, input, select, textarea, [role="button"], [role="combobox"], [data-no-drag]'
+      )
+    ) {
       return
     }
 
@@ -1988,7 +2306,13 @@ export function AdminDashboard() {
               </div>
               <div className="space-y-0.5">
                 {section.items.map((item) => {
-                  const isActive = activePage === item.page
+                  // The order-confirm page has no nav entry of its own; keep
+                  // Orders highlighted so the sidebar never looks unselected.
+                  const isActive =
+                    activePage === item.page ||
+                    ((activePage === 'order-confirm' ||
+                      activePage === 'order-exchange') &&
+                      item.page === 'orders')
                   return (
                     <button
                       key={item.page}
@@ -2112,15 +2436,18 @@ export function AdminDashboard() {
               <span>Store Live &amp; Synced</span>
             </div>
 
-            {/* Quick Visit Store Link */}
-            <button
-              type="button"
-              onClick={goToWebsite}
+            {/* Quick Visit Store Link — opens in a new tab so admin work is never lost */}
+            <a
+              href="/"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open the storefront in a new tab"
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#241a15] hover:bg-[#32241d] text-amber-300 text-xs font-bold tracking-wide transition-all duration-200 shadow-sm border border-[#3d2b21] active:scale-95 cursor-pointer"
             >
               <Home className="h-3.5 w-3.5 text-amber-400" />
               <span>Visit Store</span>
-            </button>
+              <ExternalLink className="h-3 w-3 text-amber-400/80" />
+            </a>
 
             {/* Profile Dropdown Menu */}
             {user && (
@@ -2215,6 +2542,8 @@ export function AdminDashboard() {
               )}
               {activePage === 'profile' && <AdminProfilePage />}
               {activePage === 'settings' && <SettingsPage />}
+              {activePage === 'order-confirm' && OrderConfirmPage()}
+              {activePage === 'order-exchange' && OrderExchangePage()}
             </motion.div>
           </AnimatePresence>
         </div>
@@ -2251,6 +2580,63 @@ export function AdminDashboard() {
         </DialogContent>
       </Dialog>
 
+      {/* Back-to-exchanging confirmation */}
+      <Dialog
+        open={!!reopenExchangeOrder}
+        onOpenChange={(open) => {
+          if (!open) setReopenExchangeOrder(null)
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <RotateCcw className="h-4 w-4 text-violet-600" />
+              Move back to Exchanging?
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 text-sm text-slate-600">
+            <p>
+              Order{' '}
+              <span className="font-mono font-medium text-slate-900">
+                {reopenExchangeOrder?.id}
+              </span>{' '}
+              will return to the Exchanging tab so you can edit and confirm it
+              again.
+            </p>
+            <ul className="space-y-1 rounded-lg border border-violet-100 bg-violet-50/60 p-3 text-xs text-violet-900">
+              <li>• Replacement units go back into stock</li>
+              <li>• Returned units are taken out of stock again</li>
+              <li>• The order total is restored to its pre-exchange value</li>
+            </ul>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={savingOrderId === reopenExchangeOrder?.id}
+              onClick={() => setReopenExchangeOrder(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="bg-violet-700 text-white hover:bg-violet-800"
+              disabled={savingOrderId === reopenExchangeOrder?.id}
+              onClick={() => {
+                if (reopenExchangeOrder) {
+                  void handleReopenExchange(reopenExchangeOrder)
+                }
+              }}
+            >
+              {savingOrderId === reopenExchangeOrder?.id ? (
+                <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+              ) : (
+                <RotateCcw className="h-4 w-4 mr-1.5" />
+              )}
+              Back to exchanging
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <OrderCashReceivedDialog
         open={!!cashReceivedOrder}
         onOpenChange={(open) => {
@@ -2277,31 +2663,7 @@ export function AdminDashboard() {
           )
           setReturnExchangeOrder(null)
           void fetchProducts()
-        }}
-      />
-
-      <OrderConfirmDialog
-        open={!!confirmOrder}
-        onOpenChange={(open) => {
-          if (!open) setConfirmOrder(null)
-        }}
-        order={confirmOrder}
-        products={products}
-        currencySymbol={currencySymbol}
-        confirming={confirmOrder ? savingOrderId === confirmOrder.id : false}
-        onOrderUpdated={(updated) => {
-          setConfirmOrder(updated)
-          setOrders((prev) =>
-            prev.map((o) => (o.id === updated.id ? { ...o, ...updated } : o)),
-          )
-          fetchProducts()
-        }}
-        onConfirm={() => {
-          if (confirmOrder) void handleConfirmOrder(confirmOrder.id)
-        }}
-        onCancelOrder={async (orderId) => {
-          await handleUpdateOrderStatus(orderId, 'cancelled')
-          setConfirmOrder(null)
+      window.dispatchEvent(new CustomEvent('products-updated'))
         }}
       />
 
@@ -2766,6 +3128,14 @@ export function AdminDashboard() {
         badge: `${overviewItemsSold} pcs sold`,
       },
       {
+        label: isFiltered ? 'Filtered Cancelled' : 'Cancelled Orders',
+        value: overviewCancelledCount,
+        icon: X,
+        color: 'text-red-600',
+        bg: 'bg-red-50',
+        badge: `${overviewCancelledItems} pcs cancelled`,
+      },
+      {
         label: isFiltered ? `Filtered Revenue (${currencySymbol})` : `Total Revenue (${currencySymbol})`,
         value: formatMoney(overviewRevenue),
         icon: DollarSign,
@@ -2779,7 +3149,20 @@ export function AdminDashboard() {
         icon: Truck,
         color: 'text-indigo-600',
         bg: 'bg-indigo-50',
-        badge: `Base fee: ${currencySymbol}${currentDeliveryCharge}`,
+        // Call out the partial-delivery slice when there is one, so the total
+        // is reconcilable; otherwise keep showing the configured base fee.
+        badge:
+          overviewPartialDeliveryCharges > 0
+            ? `Incl. ${formatMoney(overviewPartialDeliveryCharges)} from ${overviewPartialDeliveryCount} partial`
+            : `Base fee: ${currencySymbol}${currentDeliveryCharge}`,
+      },
+      {
+        label: `Net Revenue (${currencySymbol})`,
+        value: formatMoney(overviewNetRevenue),
+        icon: TrendingUp,
+        color: 'text-emerald-700',
+        bg: 'bg-emerald-50',
+        badge: 'Excl. delivery',
       },
       {
         label: 'Items Sold (Qty)',
@@ -2987,7 +3370,8 @@ export function AdminDashboard() {
         </div>
 
         {/* Stat cards */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
+        {/* 8 tiles: 4 per row on large screens rather than 6 + an orphan row. */}
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
           {statCards.map((stat, i) => (
             <motion.div
               key={stat.label}
@@ -3199,10 +3583,10 @@ export function AdminDashboard() {
                           <Badge
                             className={`text-xs ${statusColors[order.status] || 'bg-slate-100 text-slate-700'}`}
                           >
-                            {order.status.charAt(0).toUpperCase() + order.status.slice(1)}
+                            {orderStatusLabel(order.status)}
                           </Badge>
                         </TableCell>
-                        <TableCell className="text-sm text-slate-600">
+                        <TableCell className="text-sm text-slate-600 tabular-nums">
                           {new Date(order.createdAt).toLocaleDateString()}
                         </TableCell>
                       </TableRow>
@@ -4493,6 +4877,138 @@ export function AdminDashboard() {
     )
   }
 
+  // ─── Order Confirm Page ────────────────────────────────────────────────────
+
+  /**
+   * Full-page replacement for the old confirm modal. The order is resolved from
+   * ?orderId= rather than component state so refreshing or sharing the link
+   * lands on the same order.
+   */
+  function OrderConfirmPage() {
+    const order = orders.find((o) => o.id === orderIdFromUrl) ?? null
+
+    if (!order) {
+      return (
+        <Card className="rounded-xl border-slate-200">
+          <CardContent className="py-12 text-center space-y-3">
+            {loading ? (
+              <>
+                <Loader2 className="h-6 w-6 animate-spin text-slate-400 mx-auto" />
+                <p className="text-sm text-slate-500">Loading order…</p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm font-medium text-slate-800">Order not found</p>
+                <p className="text-xs text-slate-500">
+                  {orderIdFromUrl
+                    ? `No order matches ${orderIdFromUrl}. It may have been deleted.`
+                    : 'No order was specified.'}
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="rounded-lg"
+                  onClick={() => goToPage('orders')}
+                >
+                  <ArrowLeft className="h-3.5 w-3.5 mr-1.5" />
+                  Back to orders
+                </Button>
+              </>
+            )}
+          </CardContent>
+        </Card>
+      )
+    }
+
+    return (
+      <div className="space-y-3">
+        <Button
+          size="sm"
+          variant="outline"
+          className="rounded-lg h-8"
+          onClick={() => goToPage('orders')}
+        >
+          <ArrowLeft className="h-3.5 w-3.5 mr-1.5" />
+          Back to orders
+        </Button>
+
+        <OrderConfirmDialog
+          variant="page"
+          open
+          onOpenChange={(next) => {
+            if (!next) goToPage('orders')
+          }}
+          order={order}
+          products={products}
+          currencySymbol={currencySymbol}
+          confirming={savingOrderId === order.id}
+          onOrderUpdated={(updated) => {
+            setOrders((prev) =>
+              prev.map((o) => (o.id === updated.id ? { ...o, ...updated } : o)),
+            )
+            fetchProducts()
+          }}
+          onConfirm={() => void handleConfirmOrder(order.id)}
+          onCancelOrder={async (orderId) => {
+            await handleUpdateOrderStatus(orderId, 'cancelled')
+            goToPage('orders')
+          }}
+        />
+      </div>
+    )
+  }
+
+  // ─── Order Exchange Page ───────────────────────────────────────────────────
+
+  /** Full-page exchange manager, resolved from ?orderId= like the confirm page. */
+  function OrderExchangePage() {
+    const order = orders.find((o) => o.id === orderIdFromUrl) ?? null
+
+    if (!order) {
+      return (
+        <Card className="rounded-xl border-slate-200">
+          <CardContent className="py-12 text-center space-y-3">
+            {loading ? (
+              <>
+                <Loader2 className="h-6 w-6 animate-spin text-slate-400 mx-auto" />
+                <p className="text-sm text-slate-500">Loading order…</p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm font-medium text-slate-800">Order not found</p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="rounded-lg"
+                  onClick={() => goToPage('orders')}
+                >
+                  <ArrowLeft className="h-3.5 w-3.5 mr-1.5" />
+                  Back to orders
+                </Button>
+              </>
+            )}
+          </CardContent>
+        </Card>
+      )
+    }
+
+    return (
+      <OrderExchangeView
+        // Remount when the exchange state really changes (reopen, confirm, new
+        // record) so the form re-seeds, but not on every background refetch.
+        key={`${order.id}:${order.status}:${order.returns?.length ?? 0}`}
+        order={order}
+        products={products}
+        currencySymbol={currencySymbol}
+        onBack={() => goToPage('orders')}
+        onUpdated={() => {
+          void fetchOrders()
+          void fetchProducts()
+        }}
+      />
+    )
+  }
+
   // ─── Orders Page ───────────────────────────────────────────────────────────
 
   function OrdersPage() {
@@ -4506,9 +5022,46 @@ export function AdminDashboard() {
       'exchanging',
       'returned',
       'exchanged',
+      // Cancelled at the door, but the delivery charge was collected.
+      PARTIAL_DELIVERY_STATUS,
       'cancelled',
+      // Not a sale — checkout attempts that never passed phone verification.
+      'sms_pending',
     ]
-    const orderColSpan = 11
+    // expand + Actions + Customer + Items + Color + Size + Total + Date +
+    // Status + SMS verify + Payment + Order ID + Manage
+    const orderColSpan = 13
+
+    // Never-verified attempts are worth keeping as leads, but they shouldn't
+    // pile up forever. Offer a cleanup for the genuinely stale ones only.
+    const STALE_UNVERIFIED_MS = 7 * 24 * 60 * 60 * 1000
+    const staleUnverified = orders.filter(
+      (o) =>
+        o.status === 'sms_pending' &&
+        Date.now() - new Date(o.createdAt).getTime() > STALE_UNVERIFIED_MS
+    )
+
+    const handleClearUnverified = async () => {
+      setClearingUnverified(true)
+      let removed = 0
+      try {
+        for (const order of staleUnverified) {
+          const res = await fetch(`/api/orders/${order.id}`, { method: 'DELETE' })
+          if (res.ok) removed += 1
+        }
+        await fetchOrders()
+        toast.success(
+          removed > 0
+            ? `Removed ${removed} unverified attempt${removed === 1 ? '' : 's'}`
+            : 'Nothing left to remove'
+        )
+      } catch {
+        toast.error('Could not clear unverified attempts')
+      } finally {
+        setClearingUnverified(false)
+        setClearUnverifiedOpen(false)
+      }
+    }
 
     return (
       <div className="space-y-6">
@@ -4636,11 +5189,11 @@ export function AdminDashboard() {
                 key={status}
                 variant={orderFilter === status ? 'default' : 'outline'}
                 size="sm"
-                className={`rounded-lg capitalize ${orderFilter === status ? 'bg-slate-900 hover:bg-slate-800 text-white' : ''
+                className={`rounded-lg ${orderFilter === status ? 'bg-slate-900 hover:bg-slate-800 text-white' : ''
                   }`}
                 onClick={() => setOrderFilter(status)}
               >
-                {status}
+                {status === 'all' ? 'All' : orderStatusLabel(status)}
                 {status !== 'all' && (
                   <span className="ml-1.5 text-xs opacity-70">
                     ({orders.filter((o) => o.status === status).length})
@@ -4648,6 +5201,17 @@ export function AdminDashboard() {
                 )}
               </Button>
             ))}
+            {orderFilter === 'sms_pending' && staleUnverified.length > 0 ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-lg border-rose-200 text-rose-700 hover:bg-rose-50"
+                onClick={() => setClearUnverifiedOpen(true)}
+              >
+                <Trash2 className="h-3.5 w-3.5 mr-1.5" />
+                Clear {staleUnverified.length} older than 7 days
+              </Button>
+            ) : null}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto">
@@ -4683,20 +5247,28 @@ export function AdminDashboard() {
               onMouseDown={handleOrderTableMouseDown}
               className={`w-full relative select-none ${isOrderTableDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
             >
-              <Table className="w-full table-fixed min-w-[1680px]">
+              {/* table-auto: each column is measured from its own content, so a
+                  column whose rows only hold one icon stays narrow instead of
+                  reserving a fixed width. Cells inherit whitespace-nowrap, and
+                  auto layout gives min-content protection, so nothing overflows —
+                  the wrapper scrolls instead. Widths are bounded only where text
+                  must truncate (customer email, order id). */}
+              <Table className="w-full table-auto">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-10 text-center px-1" />
-                    <TableHead className="w-36">Order ID</TableHead>
-                    <TableHead className="w-56">Customer</TableHead>
-                    <TableHead className="w-64">Items</TableHead>
-                    <TableHead className="w-24">Color</TableHead>
-                    <TableHead className="w-24">Size</TableHead>
-                    <TableHead className="w-28">Total ({currencySymbol})</TableHead>
-                    <TableHead className="w-36">Payment</TableHead>
-                    <TableHead className="w-32">Status</TableHead>
-                    <TableHead className="w-28">Date</TableHead>
-                    <TableHead className="w-80 min-w-[320px] text-right pr-6">Actions</TableHead>
+                    <TableHead className="text-center px-1" />
+                    <TableHead className="pl-2 pr-4">Actions</TableHead>
+                    <TableHead>Customer</TableHead>
+                    <TableHead>Items</TableHead>
+                    <TableHead>Color</TableHead>
+                    <TableHead>Size</TableHead>
+                    <TableHead>Total ({currencySymbol})</TableHead>
+                    <TableHead className="pr-3">Date</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>SMS verify</TableHead>
+                    <TableHead>Payment</TableHead>
+                    <TableHead>Order ID</TableHead>
+                    <TableHead className="pl-2 pr-6 text-right">Manage</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -4712,6 +5284,7 @@ export function AdminDashboard() {
                       const isPending = order.status === 'pending'
                       const isRmaPending = isReturnPendingStatus(order.status)
                       const isRmaFinal = isReturnFinalStatus(order.status)
+                      const isDelivered = order.status === 'delivered'
                       const pendingRma = pendingReturnForOrder(order)
                       return (
                         <Fragment key={order.id}>
@@ -4729,7 +5302,7 @@ export function AdminDashboard() {
                             className={`cursor-pointer transition-colors hover:bg-slate-50/80 ${expandedOrder === order.id ? 'bg-slate-50/70 font-medium' : ''
                               }`}
                           >
-                            <TableCell className="w-10 text-center px-1">
+                            <TableCell className="text-center px-1">
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -4746,17 +5319,213 @@ export function AdminDashboard() {
                                 )}
                               </button>
                             </TableCell>
-                            <TableCell className="font-mono text-xs w-36 select-text">
-                              {order.id}
+                            <TableCell className="pl-2 pr-4">
+                              {/* Leading column now, so content starts at the left.
+                                  The default branch still pins its fixed icon slots
+                                  right via ml-auto so they line up row to row. */}
+                              <div className="flex items-center justify-start gap-1.5">
+                                {isPending ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <Button
+                                      size="sm"
+                                      className="h-8 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 shrink-0"
+                                      disabled={savingOrderId === order.id}
+                                      onClick={() => openOrderConfirmPage(order.id)}
+                                    >
+                                      {savingOrderId === order.id ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
+                                      ) : (
+                                        <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
+                                      )}
+                                      Confirm
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
+                                      disabled={savingOrderId === order.id}
+                                      title="Cancel order"
+                                      onClick={() => handleUpdateOrderStatus(order.id, 'cancelled')}
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                ) : isRmaPending ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <Button
+                                      size="sm"
+                                      className="h-8 w-8 p-0 rounded-lg bg-amber-700 hover:bg-amber-800 text-white shrink-0"
+                                      disabled={savingOrderId === order.id || !pendingRma}
+                                      title={
+                                        order.status === 'exchanging'
+                                          ? 'Manage exchange — edit products, variants and address, then confirm'
+                                          : 'Confirm return'
+                                      }
+                                      aria-label={
+                                        order.status === 'exchanging'
+                                          ? 'Manage exchange'
+                                          : 'Confirm return'
+                                      }
+                                      onClick={() => {
+                                        // Exchanges open the manager page so the
+                                        // admin can edit products/variants first;
+                                        // returns still confirm directly.
+                                        if (order.status === 'exchanging') {
+                                          openOrderExchangePage(order.id)
+                                        } else {
+                                          void handleConfirmReturn(order)
+                                        }
+                                      }}
+                                    >
+                                      {savingOrderId === order.id ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : (
+                                        <CheckCircle2 className="h-3.5 w-3.5" />
+                                      )}
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 w-8 p-0 rounded-lg shrink-0"
+                                      disabled={savingOrderId === order.id || !pendingRma}
+                                      title="Cancel pending return/exchange"
+                                      aria-label="Cancel pending return/exchange"
+                                      onClick={() => void handleCancelReturn(order)}
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 w-8 p-0 rounded-lg shrink-0"
+                                      title="View invoice"
+                                      onClick={() => setInvoiceOrder(order)}
+                                    >
+                                      <FileText className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                ) : isRmaFinal ? (
+                                  <div className="flex items-center gap-1.5">
+                                    {order.status === 'exchanged' && (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-8 w-8 p-0 rounded-lg border-violet-200 text-violet-700 hover:bg-violet-50 shrink-0"
+                                        disabled={savingOrderId === order.id}
+                                        title="Go back to Exchanging — rolls back stock and total, then reopens for editing"
+                                        aria-label="Move back to exchanging"
+                                        onClick={() => setReopenExchangeOrder(order)}
+                                      >
+                                        {savingOrderId === order.id ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                          <RotateCcw className="h-3.5 w-3.5" />
+                                        )}
+                                      </Button>
+                                    )}
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 w-8 p-0 rounded-lg shrink-0"
+                                      title="View invoice"
+                                      onClick={() => setInvoiceOrder(order)}
+                                    >
+                                      <FileText className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="flex items-center gap-1.5">
+                                      <Select
+                                        value={draftOrderStatuses[order.id] ?? order.status}
+                                        onValueChange={(value) =>
+                                          setDraftOrderStatuses((prev) => ({
+                                            ...prev,
+                                            [order.id]: value,
+                                          }))
+                                        }
+                                      >
+                                        <SelectTrigger className="h-8 w-28 text-xs shrink-0">
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                          <SelectItem value="pending">Pending</SelectItem>
+                                          <SelectItem value="processing">Processing</SelectItem>
+                                          <SelectItem value="shipped">Shipped</SelectItem>
+                                          <SelectItem value="delivered">Delivered</SelectItem>
+                                          <SelectItem value={PARTIAL_DELIVERY_STATUS}>
+                                            Partial delivery
+                                          </SelectItem>
+                                          <SelectItem value="cancelled">Cancelled</SelectItem>
+                                        </SelectContent>
+                                      </Select>
+                                      {(draftOrderStatuses[order.id] ?? order.status) !==
+                                        order.status && (
+                                          <Button
+                                            size="sm"
+                                            className="h-8 w-8 p-0 rounded-lg bg-slate-900 hover:bg-slate-800 text-white shrink-0"
+                                            disabled={savingOrderId === order.id}
+                                            title={`Save status: ${draftOrderStatuses[order.id] ?? order.status}`}
+                                            aria-label="Save status change"
+                                            onClick={() =>
+                                              handleUpdateOrderStatus(
+                                                order.id,
+                                                draftOrderStatuses[order.id] ?? order.status
+                                              )
+                                            }
+                                          >
+                                            {savingOrderId === order.id ? (
+                                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                            ) : (
+                                              <Save className="h-3.5 w-3.5" />
+                                            )}
+                                          </Button>
+                                        )}
+                                    </div>
+
+                                    {/* Exchange + Invoice. Cash received and Delete
+                                        now live in the trailing column. */}
+                                    <div className="flex items-center gap-1.5">
+                                      {/* Return / Exchange */}
+                                      {order.status === 'delivered' ? (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-8 w-8 p-0 rounded-lg border-amber-200 text-amber-800 hover:bg-amber-50 shrink-0"
+                                          title="Return / Exchange"
+                                          onClick={() => setReturnExchangeOrder(order)}
+                                        >
+                                          <ArrowLeftRight className="h-3.5 w-3.5" />
+                                        </Button>
+                                      ) : null}
+
+                                      {/* Invoice */}
+                                      {order.status !== 'cancelled' ? (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-8 w-8 p-0 rounded-lg shrink-0"
+                                          title="View invoice"
+                                          onClick={() => setInvoiceOrder(order)}
+                                        >
+                                          <FileText className="h-3.5 w-3.5" />
+                                        </Button>
+                                      ) : null}
+                                    </div>
+                                  </>
+                                )}
+                              </div>
                             </TableCell>
-                            <TableCell className="w-56 select-text">
-                              <div>
-                                <p className="font-medium text-slate-900 leading-snug">{order.customerName}</p>
+                            <TableCell className="select-text">
+                              {/* Bounded on the inner div, not the cell: auto table
+                                  layout ignores max-width on a td. */}
+                              <div className="max-w-[220px]">
+                                <p className="font-medium text-slate-900 leading-snug truncate" title={order.customerName}>{order.customerName}</p>
                                 <p className="text-xs text-slate-500 truncate" title={order.customerEmail}>{order.customerEmail}</p>
                                 <p className="text-xs text-slate-400">{order.customerPhone}</p>
                               </div>
                             </TableCell>
-                            <TableCell className="align-middle w-64 select-text">
+                            <TableCell className="align-middle select-text">
                               <div className="space-y-2 py-1 max-w-[240px]">
                                 {order.items.map((item) => {
                                   const itemImg = resolveOrderItemImage(item, products)
@@ -4812,7 +5581,7 @@ export function AdminDashboard() {
                                 })}
                               </div>
                             </TableCell>
-                            <TableCell className="text-sm text-slate-600 w-24 select-text">
+                            <TableCell className="text-sm text-slate-600 select-text">
                               {variantSummary.colors.length > 0 ? (
                                 <span className="line-clamp-2" title={variantSummary.colors.join(', ')}>
                                   {variantSummary.colors.join(', ')}
@@ -4821,7 +5590,7 @@ export function AdminDashboard() {
                                 <span className="text-slate-400">—</span>
                               )}
                             </TableCell>
-                            <TableCell className="text-sm text-slate-600 w-24 select-text">
+                            <TableCell className="text-sm text-slate-600 select-text">
                               {variantSummary.sizes.length > 0 ? (
                                 <span className="line-clamp-2" title={variantSummary.sizes.join(', ')}>
                                   {variantSummary.sizes.join(', ')}
@@ -4830,10 +5599,34 @@ export function AdminDashboard() {
                                 <span className="text-slate-400">—</span>
                               )}
                             </TableCell>
-                            <TableCell className="font-medium w-28 tabular-nums select-text">
+                            <TableCell className="font-medium tabular-nums select-text">
                               {currencySymbol}{order.totalAmount.toLocaleString()}
                             </TableCell>
-                            <TableCell className="w-36 select-text">
+                            <TableCell className="pr-3 text-sm text-slate-600 tabular-nums whitespace-nowrap select-text">
+                              {new Date(order.createdAt).toLocaleDateString()}
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge
+                                  className={`text-xs ${statusColors[order.status] || 'bg-slate-100 text-slate-700'}`}
+                                >
+                                  {orderStatusLabel(order.status)}
+                                </Badge>
+                                {(order.returns?.length ?? 0) > 0 && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px] border-amber-300 text-amber-800 bg-amber-50"
+                                    title="Return / exchange history"
+                                  >
+                                    RMA ×{order.returns!.length}
+                                  </Badge>
+                                )}
+                              </div>
+                            </TableCell>
+                            <TableCell className="select-text">
+                              <OrderSmsBadge order={order} />
+                            </TableCell>
+                            <TableCell className="select-text">
                               <div className="space-y-1 min-w-[8.5rem]">
                                 <p className="text-xs font-semibold text-slate-800">
                                   {paymentMethodLabel(order.paymentMethod)}
@@ -4857,245 +5650,62 @@ export function AdminDashboard() {
                                 ) : null}
                               </div>
                             </TableCell>
-                            <TableCell className="w-32">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <Badge
-                                  className={`text-xs ${statusColors[order.status] || 'bg-slate-100 text-slate-700'}`}
-                                >
-                                  {order.status.charAt(0).toUpperCase() + order.status.slice(1)}
-                                </Badge>
-                                {(order.returns?.length ?? 0) > 0 && (
-                                  <Badge
-                                    variant="outline"
-                                    className="text-[10px] border-amber-300 text-amber-800 bg-amber-50"
-                                    title="Return / exchange history"
-                                  >
-                                    RMA ×{order.returns!.length}
-                                  </Badge>
-                                )}
-                              </div>
+                            <TableCell className="pr-3 font-mono text-xs select-text">
+                              {/* cuid ids run ~25 chars; cap the width here so the
+                                  column does not stretch, full id on hover. */}
+                              <span className="block max-w-[150px] truncate" title={order.id}>
+                                {order.id}
+                              </span>
                             </TableCell>
-                            <TableCell className="text-sm text-slate-600 w-28 whitespace-nowrap select-text">
-                              {new Date(order.createdAt).toLocaleDateString()}
-                            </TableCell>
-                            <TableCell className="text-right w-80 min-w-[320px] pr-6">
+                            {/* Trailing column: cash settlement and deletion, kept
+                                apart from the everyday actions at the start. */}
+                            <TableCell className="pl-2 pr-6">
                               <div className="flex items-center justify-end gap-1.5">
-                                {isPending ? (
-                                  <div className="flex items-center justify-end gap-1.5 ml-auto">
-                                    <Button
-                                      size="sm"
-                                      className="h-8 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 shrink-0"
-                                      disabled={savingOrderId === order.id}
-                                      onClick={() => setConfirmOrder(order)}
-                                    >
-                                      {savingOrderId === order.id ? (
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                                      ) : (
-                                        <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-                                      )}
-                                      Confirm order
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
-                                      disabled={savingOrderId === order.id}
-                                      title="Cancel order"
-                                      onClick={() => handleUpdateOrderStatus(order.id, 'cancelled')}
-                                    >
-                                      <X className="h-3.5 w-3.5" />
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
-                                      title="Delete order"
-                                      onClick={() => openDeleteDialog('order', order.id)}
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </Button>
-                                  </div>
-                                ) : isRmaPending ? (
-                                  <div className="flex items-center justify-end gap-1.5 ml-auto">
-                                    <Button
-                                      size="sm"
-                                      className="h-8 rounded-lg bg-amber-700 hover:bg-amber-800 text-white px-3 shrink-0"
-                                      disabled={savingOrderId === order.id || !pendingRma}
-                                      onClick={() => void handleConfirmReturn(order)}
-                                    >
-                                      {savingOrderId === order.id ? (
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                                      ) : (
-                                        <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-                                      )}
-                                      {order.status === 'exchanging'
-                                        ? 'Confirm exchange'
-                                        : 'Confirm return'}
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-8 rounded-lg px-2.5 shrink-0"
-                                      disabled={savingOrderId === order.id || !pendingRma}
-                                      title="Cancel pending return/exchange"
-                                      onClick={() => void handleCancelReturn(order)}
-                                    >
-                                      Cancel
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-8 w-8 p-0 rounded-lg shrink-0"
-                                      title="View invoice"
-                                      onClick={() => setInvoiceOrder(order)}
-                                    >
-                                      <FileText className="h-3.5 w-3.5" />
-                                    </Button>
-                                  </div>
-                                ) : isRmaFinal ? (
-                                  <div className="flex items-center justify-end gap-1.5 ml-auto">
-                                    <div className="w-8 h-8 shrink-0" />
-                                    <div className="w-8 h-8 shrink-0" />
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-8 w-8 p-0 rounded-lg shrink-0"
-                                      title="View invoice"
-                                      onClick={() => setInvoiceOrder(order)}
-                                    >
-                                      <FileText className="h-3.5 w-3.5" />
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
-                                      title="Delete order"
-                                      onClick={() => openDeleteDialog('order', order.id)}
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </Button>
-                                  </div>
-                                ) : (
-                                  <>
-                                    <div className="flex items-center gap-1.5">
-                                      <Select
-                                        value={draftOrderStatuses[order.id] ?? order.status}
-                                        onValueChange={(value) =>
-                                          setDraftOrderStatuses((prev) => ({
-                                            ...prev,
-                                            [order.id]: value,
-                                          }))
-                                        }
-                                      >
-                                        <SelectTrigger className="h-8 w-28 text-xs shrink-0">
-                                          <SelectValue />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                          <SelectItem value="pending">Pending</SelectItem>
-                                          <SelectItem value="processing">Processing</SelectItem>
-                                          <SelectItem value="shipped">Shipped</SelectItem>
-                                          <SelectItem value="delivered">Delivered</SelectItem>
-                                          <SelectItem value="cancelled">Cancelled</SelectItem>
-                                        </SelectContent>
-                                      </Select>
-                                      {(draftOrderStatuses[order.id] ?? order.status) !==
-                                        order.status && (
-                                          <Button
-                                            size="sm"
-                                            className="h-8 rounded-lg bg-slate-900 hover:bg-slate-800 text-white px-2.5 text-xs shrink-0"
-                                            disabled={savingOrderId === order.id}
-                                            onClick={() =>
-                                              handleUpdateOrderStatus(
-                                                order.id,
-                                                draftOrderStatuses[order.id] ?? order.status
-                                              )
-                                            }
-                                          >
-                                            {savingOrderId === order.id ? (
-                                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                            ) : (
-                                              <>
-                                                <Save className="h-3 w-3 mr-1" />
-                                                Save
-                                              </>
-                                            )}
-                                          </Button>
-                                        )}
-                                    </div>
+                                {order.paymentMethod === PAYMENT_METHODS.COD &&
+                                order.paymentStatus !== PAYMENT_STATUS.PAID &&
+                                order.status === 'delivered' ? (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8 w-8 p-0 rounded-lg border-emerald-200 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 shrink-0"
+                                    title="Cash received"
+                                    disabled={savingOrderId === order.id}
+                                    onClick={() => setCashReceivedOrder(order)}
+                                  >
+                                    {savingOrderId === order.id ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <Banknote className="h-3.5 w-3.5" />
+                                    )}
+                                  </Button>
+                                ) : null}
 
-                                    {/* Fixed 4-slot grid: Cash, Exchange, Invoice, Delete */}
-                                    <div className="flex items-center gap-1.5 ml-auto">
-                                      {/* Slot 1: Cash received */}
-                                      {order.paymentMethod === PAYMENT_METHODS.COD &&
-                                        order.paymentStatus !== PAYMENT_STATUS.PAID &&
-                                        order.status === 'delivered' ? (
-                                        <Button
-                                          size="sm"
-                                          variant="outline"
-                                          className="h-8 w-8 p-0 rounded-lg border-emerald-200 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 shrink-0"
-                                          title="Cash received"
-                                          disabled={savingOrderId === order.id}
-                                          onClick={() => setCashReceivedOrder(order)}
-                                        >
-                                          {savingOrderId === order.id ? (
-                                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                          ) : (
-                                            <Banknote className="h-3.5 w-3.5" />
-                                          )}
-                                        </Button>
-                                      ) : (
-                                        <div className="w-8 h-8 shrink-0" />
-                                      )}
-
-                                      {/* Slot 2: Return / Exchange */}
-                                      {order.status === 'delivered' ? (
-                                        <Button
-                                          size="sm"
-                                          variant="outline"
-                                          className="h-8 w-8 p-0 rounded-lg border-amber-200 text-amber-800 hover:bg-amber-50 shrink-0"
-                                          title="Return / Exchange"
-                                          onClick={() => setReturnExchangeOrder(order)}
-                                        >
-                                          <ArrowLeftRight className="h-3.5 w-3.5" />
-                                        </Button>
-                                      ) : (
-                                        <div className="w-8 h-8 shrink-0" />
-                                      )}
-
-                                      {/* Slot 3: Invoice */}
-                                      {order.status !== 'cancelled' ? (
-                                        <Button
-                                          size="sm"
-                                          variant="outline"
-                                          className="h-8 w-8 p-0 rounded-lg shrink-0"
-                                          title="View invoice"
-                                          onClick={() => setInvoiceOrder(order)}
-                                        >
-                                          <FileText className="h-3.5 w-3.5" />
-                                        </Button>
-                                      ) : (
-                                        <div className="w-8 h-8 shrink-0" />
-                                      )}
-
-                                      {/* Slot 4: Delete */}
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
-                                        title="Delete order"
-                                        onClick={() => openDeleteDialog('order', order.id)}
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </Button>
-                                    </div>
-                                  </>
-                                )}
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8 w-8 p-0 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 shrink-0"
+                                  title={
+                                    isDelivered
+                                      ? 'Delete order — removes it from revenue and returns its units to stock'
+                                      : 'Delete order'
+                                  }
+                                  onClick={() => openDeleteDialog('order', order.id)}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
                               </div>
                             </TableCell>
                           </TableRow>
                           {expandedOrder === order.id && (
                             <TableRow className="hover:bg-transparent cursor-default">
-                              <TableCell colSpan={orderColSpan} className="bg-slate-50/50 px-8 py-4 cursor-default">
+                              {/* select-text overrides the select-none the drag-to-scroll
+                                  wrapper puts on the whole table, so this panel's
+                                  details can actually be selected and copied. */}
+                              <TableCell
+                                colSpan={orderColSpan}
+                                data-no-drag=""
+                                className="select-text cursor-text border-l-4 border-emerald-500 bg-emerald-50/40 px-8 py-4"
+                              >
                                 <div className="space-y-3">
                                   <div className="flex flex-wrap items-center justify-between gap-3">
                                     <p className="text-sm font-medium text-slate-700">Order Items</p>
@@ -5105,7 +5715,7 @@ export function AdminDashboard() {
                                           size="sm"
                                           className="rounded-lg h-8 bg-emerald-700 hover:bg-emerald-800 text-white"
                                           disabled={savingOrderId === order.id}
-                                          onClick={() => setConfirmOrder(order)}
+                                          onClick={() => openOrderConfirmPage(order.id)}
                                         >
                                           {savingOrderId === order.id ? (
                                             <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
@@ -5141,7 +5751,13 @@ export function AdminDashboard() {
                                           size="sm"
                                           className="rounded-lg h-8 bg-amber-700 hover:bg-amber-800 text-white"
                                           disabled={savingOrderId === order.id || !pendingRma}
-                                          onClick={() => void handleConfirmReturn(order)}
+                                          onClick={() => {
+                                            if (order.status === 'exchanging') {
+                                              openOrderExchangePage(order.id)
+                                            } else {
+                                              void handleConfirmReturn(order)
+                                            }
+                                          }}
                                         >
                                           {savingOrderId === order.id ? (
                                             <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
@@ -5173,6 +5789,22 @@ export function AdminDashboard() {
                                       </div>
                                     ) : isRmaFinal ? (
                                       <div className="flex flex-wrap items-center gap-2">
+                                        {order.status === 'exchanged' && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="rounded-lg h-8 border-violet-300 text-violet-800 hover:bg-violet-50"
+                                            disabled={savingOrderId === order.id}
+                                            onClick={() => setReopenExchangeOrder(order)}
+                                          >
+                                            {savingOrderId === order.id ? (
+                                              <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                                            ) : (
+                                              <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                                            )}
+                                            Back to exchanging
+                                          </Button>
+                                        )}
                                         <Button
                                           size="sm"
                                           variant="outline"
@@ -5316,6 +5948,48 @@ export function AdminDashboard() {
                                         </div>
                                       )
                                     })}
+                                  </div>
+                                  <Separator />
+                                  <div className="text-sm text-slate-600">
+                                    <p className="text-xs uppercase tracking-wider text-slate-400 mb-1">
+                                      Customer
+                                    </p>
+                                    <div className="space-y-0.5">
+                                      <p>
+                                        <span className="text-slate-500">Customer name: </span>
+                                        <span className="font-medium text-slate-900">
+                                          {order.customerName || '—'}
+                                        </span>
+                                      </p>
+                                      <p>
+                                        <span className="text-slate-500">Phone no: </span>
+                                        {order.customerPhone ? (
+                                          <a
+                                            href={`tel:${order.customerPhone}`}
+                                            className="font-medium text-slate-900 hover:text-emerald-700 hover:underline"
+                                            title="Call customer"
+                                          >
+                                            {order.customerPhone}
+                                          </a>
+                                        ) : (
+                                          <span className="font-medium text-slate-900">—</span>
+                                        )}
+                                      </p>
+                                      <p>
+                                        <span className="text-slate-500">Email: </span>
+                                        {order.customerEmail ? (
+                                          <a
+                                            href={`mailto:${order.customerEmail}`}
+                                            className="font-medium text-slate-900 hover:text-emerald-700 hover:underline"
+                                            title="Email customer"
+                                          >
+                                            {order.customerEmail}
+                                          </a>
+                                        ) : (
+                                          <span className="font-medium text-slate-900">—</span>
+                                        )}
+                                      </p>
+                                    </div>
                                   </div>
                                   {(order.shippingAddress || order.city) && (
                                     <>
@@ -5669,6 +6343,44 @@ export function AdminDashboard() {
             )}
           </CardContent>
         </Card>
+
+        <Dialog open={clearUnverifiedOpen} onOpenChange={setClearUnverifiedOpen}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Clear unverified attempts?</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-slate-600">
+              This permanently deletes{' '}
+              <span className="font-semibold text-slate-900">
+                {staleUnverified.length}
+              </span>{' '}
+              checkout attempt{staleUnverified.length === 1 ? '' : 's'} that never passed
+              phone verification and are more than 7 days old. No stock or payment is
+              affected. Recent attempts are kept.
+            </p>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                onClick={() => setClearUnverifiedOpen(false)}
+                disabled={clearingUnverified}
+              >
+                Keep them
+              </Button>
+              <Button
+                className="bg-rose-600 hover:bg-rose-700 text-white"
+                onClick={() => void handleClearUnverified()}
+                disabled={clearingUnverified}
+              >
+                {clearingUnverified ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <Trash2 className="h-4 w-4 mr-2" />
+                )}
+                Delete {staleUnverified.length}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
     )
   }
@@ -5690,6 +6402,9 @@ export function AdminDashboard() {
     const [uploadingHero, setUploadingHero] = useState(false)
     const [selectedCurrency, setSelectedCurrency] = useState(currencyCode || DEFAULT_CURRENCY_CODE)
     const [savingCurrency, setSavingCurrency] = useState(false)
+    const [whatsappEnabled, setWhatsappEnabled] = useState(DEFAULT_WHATSAPP_ENABLED)
+    const [codTermsEnabled, setCodTermsEnabled] = useState(DEFAULT_COD_TERMS_ENABLED)
+    const [savingCodTerms, setSavingCodTerms] = useState(false)
     const [whatsappNumber, setWhatsappNumber] = useState(DEFAULT_WHATSAPP_NUMBER)
     const [whatsappIconId, setWhatsappIconId] = useState<WhatsAppIconId>(DEFAULT_WHATSAPP_ICON_ID)
     const [whatsappIconUrl, setWhatsappIconUrl] = useState(DEFAULT_WHATSAPP_ICON_URL)
@@ -5712,6 +6427,87 @@ export function AdminDashboard() {
 
     const [maintenance, setMaintenance] = useState<MaintenanceSettings>(DEFAULT_MAINTENANCE)
     const [savingMaintenance, setSavingMaintenance] = useState(false)
+
+    const [sms, setSms] = useState<SmsSettings>(DEFAULT_SMS_SETTINGS)
+    const [loadingSms, setLoadingSms] = useState(true)
+    const [savingSms, setSavingSms] = useState(false)
+    const [showApiKey, setShowApiKey] = useState(false)
+    const [testSmsPhone, setTestSmsPhone] = useState('')
+    const [sendingTestSms, setSendingTestSms] = useState(false)
+
+    /** Preset only fills the blanks — whatever the admin already typed wins. */
+    const applySmsPreset = (preset: SmsGatewayPreset) => {
+      const defaults = SMS_PRESET_DEFAULTS[preset]
+      setSms((prev) => ({
+        ...prev,
+        preset,
+        gatewayUrl: defaults.gatewayUrl ?? prev.gatewayUrl,
+        httpMethod: (defaults.httpMethod as SmsHttpMethod) ?? prev.httpMethod,
+        apiKeyParam: defaults.apiKeyParam ?? prev.apiKeyParam,
+        phoneParam: defaults.phoneParam ?? prev.phoneParam,
+        messageParam: defaults.messageParam ?? prev.messageParam,
+        senderIdParam: defaults.senderIdParam ?? prev.senderIdParam,
+        extraParams: defaults.extraParams ?? prev.extraParams,
+      }))
+    }
+
+    const handleSaveSms = async () => {
+      setSavingSms(true)
+      try {
+        const res = await fetch('/api/admin/sms-settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(normalizeSmsSettings(sms)),
+        })
+        const data = await res.json()
+        if (!res.ok) {
+          toast.error(data.error || 'Could not save SMS settings')
+          return
+        }
+        setSms(normalizeSmsSettings(data))
+        // Storefront needs to know immediately whether checkout now asks for a code.
+        window.dispatchEvent(new CustomEvent('site-settings-updated', { detail: {} }))
+        toast.success('SMS settings saved')
+      } catch {
+        toast.error('Could not save SMS settings')
+      } finally {
+        setSavingSms(false)
+      }
+    }
+
+    const handleTestSms = async () => {
+      const phone = testSmsPhone.trim()
+      if (!phone) {
+        toast.error('Enter a mobile number to send the test to')
+        return
+      }
+      setSendingTestSms(true)
+      try {
+        const res = await fetch('/api/admin/sms-test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone, sms: normalizeSmsSettings(sms) }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || !data.ok) {
+          toast.error(data.error || 'Test SMS failed', {
+            description: data.responseText
+              ? `Gateway said: ${String(data.responseText).slice(0, 160)}`
+              : undefined,
+          })
+          return
+        }
+        toast.success('Test SMS sent — check the handset', {
+          description: data.responseText
+            ? `Gateway said: ${String(data.responseText).slice(0, 160)}`
+            : undefined,
+        })
+      } catch {
+        toast.error('Could not reach the SMS gateway')
+      } finally {
+        setSendingTestSms(false)
+      }
+    }
 
     const broadcastBranding = (next: {
       logoUrl?: string
@@ -5758,6 +6554,12 @@ export function AdminDashboard() {
           if (typeof data?.currencyCode === 'string' && data.currencyCode) {
             setSelectedCurrency(data.currencyCode)
           }
+          if (typeof data?.whatsappEnabled === 'boolean') {
+            setWhatsappEnabled(data.whatsappEnabled)
+          }
+          if (typeof data?.codTermsEnabled === 'boolean') {
+            setCodTermsEnabled(data.codTermsEnabled)
+          }
           if (typeof data?.whatsappNumber === 'string') {
             setWhatsappNumber(data.whatsappNumber || DEFAULT_WHATSAPP_NUMBER)
           }
@@ -5794,6 +6596,18 @@ export function AdminDashboard() {
         })
         .catch(() => undefined)
         .finally(() => setLoadingLogo(false))
+    }, [])
+
+    // Gateway credentials live behind the admin-only route — the public
+    // /api/settings response deliberately omits them.
+    useEffect(() => {
+      fetch('/api/admin/sms-settings', { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data) setSms(normalizeSmsSettings(data))
+        })
+        .catch(() => undefined)
+        .finally(() => setLoadingSms(false))
     }, [])
 
     const handleSaveMaintenance = async (next?: MaintenanceSettings) => {
@@ -5902,6 +6716,34 @@ export function AdminDashboard() {
       }
     }
 
+    const handleSaveCodTerms = async () => {
+      setSavingCodTerms(true)
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ codTermsEnabled }),
+        })
+        const data = await res.json()
+        if (!res.ok) {
+          toast.error(data.error || 'Could not save checkout settings')
+          return
+        }
+        if (typeof data.codTermsEnabled === 'boolean') {
+          setCodTermsEnabled(data.codTermsEnabled)
+        }
+        toast.success(
+          codTermsEnabled
+            ? 'COD terms pop-up enabled'
+            : 'COD terms pop-up disabled'
+        )
+      } catch {
+        toast.error('Could not save checkout settings')
+      } finally {
+        setSavingCodTerms(false)
+      }
+    }
+
     const handleSaveCommerce = async () => {
       setSavingCommerce(true)
       try {
@@ -5909,6 +6751,7 @@ export function AdminDashboard() {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            whatsappEnabled,
             whatsappNumber,
             whatsappIconId,
             whatsappIconUrl,
@@ -5925,6 +6768,10 @@ export function AdminDashboard() {
           toast.error(data.error || 'Could not save store contact & delivery')
           return
         }
+        const nextWhatsappEnabled =
+          typeof data.whatsappEnabled === 'boolean'
+            ? data.whatsappEnabled
+            : DEFAULT_WHATSAPP_ENABLED
         const nextWhatsapp = data.whatsappNumber || DEFAULT_WHATSAPP_NUMBER
         const nextIconId = (data.whatsappIconId || DEFAULT_WHATSAPP_ICON_ID) as WhatsAppIconId
         const nextIconUrl =
@@ -5939,6 +6786,7 @@ export function AdminDashboard() {
           typeof data.instagramUrl === 'string' ? data.instagramUrl : DEFAULT_INSTAGRAM_URL
         const nextTiktok =
           typeof data.tiktokUrl === 'string' ? data.tiktokUrl : DEFAULT_TIKTOK_URL
+        setWhatsappEnabled(nextWhatsappEnabled)
         setWhatsappNumber(nextWhatsapp)
         setWhatsappIconId(nextIconId)
         setWhatsappIconUrl(nextIconUrl)
@@ -5948,6 +6796,7 @@ export function AdminDashboard() {
         setInstagramUrl(nextInstagram)
         setTiktokUrl(nextTiktok)
         broadcastStoreSettings({
+          whatsappEnabled: nextWhatsappEnabled,
           whatsappNumber: nextWhatsapp,
           whatsappIconId: nextIconId,
           whatsappIconUrl: nextIconUrl,
@@ -6565,11 +7414,84 @@ export function AdminDashboard() {
         <Card className="rounded-xl border-slate-200">
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-emerald-600" />
+              Checkout
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex items-start justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+              <div className="space-y-1">
+                <Label htmlFor="cod-terms-enabled" className="text-sm font-medium text-slate-800">
+                  COD terms confirmation pop-up
+                </Label>
+                <p className="text-xs text-slate-500">
+                  {codTermsEnabled
+                    ? 'Customers must tick the Bangla return-policy agreement before a Cash on Delivery order is placed.'
+                    : 'Off — Cash on Delivery orders are placed straight away, with no agreement step.'}
+                </p>
+              </div>
+              <Switch
+                id="cod-terms-enabled"
+                checked={codTermsEnabled}
+                onCheckedChange={setCodTermsEnabled}
+              />
+            </div>
+
+            {codTermsEnabled && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-amber-900">
+                  Shown to the customer
+                </p>
+                <p className="text-sm leading-relaxed text-amber-950">
+                  {COD_TERMS_MESSAGE}
+                </p>
+                <p className="text-sm font-medium leading-relaxed text-amber-950">
+                  ☑ {COD_TERMS_CONSENT}
+                </p>
+              </div>
+            )}
+
+            <Button
+              onClick={() => void handleSaveCodTerms()}
+              disabled={savingCodTerms}
+              className="bg-slate-900 hover:bg-slate-800 text-white rounded-lg"
+            >
+              {savingCodTerms ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4 mr-2" />
+              )}
+              Save checkout settings
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card className="rounded-xl border-slate-200">
+          <CardHeader>
+            <CardTitle className="text-lg flex items-center gap-2">
               <MessageCircle className="h-5 w-5 text-emerald-600" />
               WhatsApp
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
+            <div className="flex items-start justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+              <div className="space-y-1">
+                <Label htmlFor="whatsapp-enabled" className="text-sm font-medium text-slate-800">
+                  Show WhatsApp chat button
+                </Label>
+                <p className="text-xs text-slate-500">
+                  {whatsappEnabled
+                    ? 'Visible to customers on every storefront page.'
+                    : 'Hidden from the storefront. Your number and icon stay saved.'}
+                </p>
+              </div>
+              <Switch
+                id="whatsapp-enabled"
+                checked={whatsappEnabled}
+                onCheckedChange={setWhatsappEnabled}
+              />
+            </div>
+
             <p className="text-sm text-slate-500">
               Number for the sticky chat button (bottom-right on the storefront). Use country code
               without + (e.g. 8801335107218).
@@ -7007,6 +7929,423 @@ export function AdminDashboard() {
                 Clear Hero
               </Button>
             </div>
+          </CardContent>
+        </Card>
+
+        <Card
+          className={`rounded-xl border-slate-200 ${sms.enabled && sms.enforceOnCheckout
+            ? 'border-emerald-300 bg-emerald-50/30'
+            : ''
+            }`}
+        >
+          <CardHeader>
+            <CardTitle className="text-lg flex items-center gap-2">
+              <Smartphone className="h-5 w-5 text-emerald-600" />
+              SMS phone verification
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <p className="text-sm text-slate-500">
+              When enabled, a customer must enter a one-time code sent to their mobile
+              before an order is really placed. Until then nothing is charged, no stock is
+              reserved, and the attempt is recorded in Orders as{' '}
+              <span className="font-medium text-slate-700">Not verified</span>.
+            </p>
+
+            {!loadingSms &&
+            sms.enabled &&
+            sms.enforceOnCheckout &&
+            (!sms.gatewayUrl.trim() || !sms.apiKey.trim()) ? (
+              <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-900">
+                <p className="font-semibold">
+                  Verification is ON, but the gateway is not configured.
+                </p>
+                <p className="mt-1 leading-relaxed">
+                  Checkout will refuse new orders (rather than silently skip the code)
+                  until both the gateway URL and API key are filled in below. Add them,
+                  save, then use <span className="font-medium">Send a test SMS</span> to
+                  confirm before going live.
+                </p>
+              </div>
+            ) : null}
+
+            {loadingSms ? (
+              <div className="flex items-center gap-2 text-sm text-slate-400">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Loading gateway settings…
+              </div>
+            ) : (
+              <>
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-4 rounded-lg border border-slate-200 bg-white p-3">
+                    <div>
+                      <p className="text-sm font-medium text-slate-900">Enable SMS gateway</p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Master switch. Nothing is ever sent while this is off.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={sms.enabled}
+                      onCheckedChange={(checked) =>
+                        setSms((prev) => ({ ...prev, enabled: checked }))
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-start justify-between gap-4 rounded-lg border border-slate-200 bg-white p-3">
+                    <div>
+                      <p className="text-sm font-medium text-slate-900">
+                        Require OTP before checkout confirms
+                      </p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Off means SMS stays available but checkout is untouched.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={sms.enforceOnCheckout}
+                      onCheckedChange={(checked) =>
+                        setSms((prev) => ({ ...prev, enforceOnCheckout: checked }))
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-start justify-between gap-4 rounded-lg border border-slate-200 bg-white p-3">
+                    <div>
+                      <p className="text-sm font-medium text-slate-900">
+                        If the gateway fails, still take the order
+                      </p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        On: a provider outage never blocks a sale — the order is saved and
+                        flagged unverified for you to check. Off: checkout is refused.
+                        Customers who simply type the wrong code are always blocked either way.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={sms.failOpen}
+                      onCheckedChange={(checked) =>
+                        setSms((prev) => ({ ...prev, failOpen: checked }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <Separator />
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="sms-preset">Gateway</Label>
+                    <Select
+                      value={sms.preset}
+                      onValueChange={(v) => applySmsPreset(v as SmsGatewayPreset)}
+                    >
+                      <SelectTrigger id="sms-preset">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(Object.keys(SMS_PRESET_DEFAULTS) as SmsGatewayPreset[]).map(
+                          (key) => (
+                            <SelectItem key={key} value={key}>
+                              {SMS_PRESET_DEFAULTS[key].label}
+                            </SelectItem>
+                          )
+                        )}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-slate-400">
+                      Picking one fills the field names below. Adjust anything your provider
+                      documents differently.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="sms-method">HTTP method</Label>
+                    <Select
+                      value={sms.httpMethod}
+                      onValueChange={(v) =>
+                        setSms((prev) => ({ ...prev, httpMethod: v as SmsHttpMethod }))
+                      }
+                    >
+                      <SelectTrigger id="sms-method">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="GET">GET (query string)</SelectItem>
+                        <SelectItem value="POST_JSON">POST (JSON body)</SelectItem>
+                        <SelectItem value="POST_FORM">POST (form encoded)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2 sm:col-span-2">
+                    <Label htmlFor="sms-url">Gateway URL</Label>
+                    <Input
+                      id="sms-url"
+                      value={sms.gatewayUrl}
+                      onChange={(e) =>
+                        setSms((prev) => ({ ...prev, gatewayUrl: e.target.value }))
+                      }
+                      placeholder="https://provider.example/api/sendsms"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="sms-key">API key / token</Label>
+                    <div className="relative">
+                      <Input
+                        id="sms-key"
+                        type={showApiKey ? 'text' : 'password'}
+                        value={sms.apiKey}
+                        onChange={(e) =>
+                          setSms((prev) => ({ ...prev, apiKey: e.target.value }))
+                        }
+                        className="pr-10"
+                        placeholder="Paste the key from your provider panel"
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowApiKey((v) => !v)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+                      >
+                        {showApiKey ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="sms-sender">Sender ID / mask</Label>
+                    <Input
+                      id="sms-sender"
+                      value={sms.senderId}
+                      onChange={(e) =>
+                        setSms((prev) => ({ ...prev, senderId: e.target.value }))
+                      }
+                      placeholder="Leave blank if your provider assigns one"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="sms-phone-format">Mobile number format</Label>
+                    <Select
+                      value={sms.phoneFormat}
+                      onValueChange={(v) =>
+                        setSms((prev) => ({
+                          ...prev,
+                          phoneFormat: v as SmsPhoneFormat,
+                        }))
+                      }
+                    >
+                      <SelectTrigger id="sms-phone-format">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="international">8801XXXXXXXXX</SelectItem>
+                        <SelectItem value="local">01XXXXXXXXX</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-slate-400">
+                      How the number is sent <em>to your provider</em>. If the test
+                      message never arrives, try the other format — this is the most
+                      common mismatch.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+                  <div>
+                    <p className="text-sm font-medium text-slate-900">
+                      Field names your provider expects
+                    </p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Every gateway names these differently — this is what makes the panel
+                      work with any provider without a code change.
+                    </p>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="sms-param-key" className="text-xs">
+                        API key field
+                      </Label>
+                      <Input
+                        id="sms-param-key"
+                        value={sms.apiKeyParam}
+                        onChange={(e) =>
+                          setSms((prev) => ({ ...prev, apiKeyParam: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="sms-param-phone" className="text-xs">
+                        Mobile field
+                      </Label>
+                      <Input
+                        id="sms-param-phone"
+                        value={sms.phoneParam}
+                        onChange={(e) =>
+                          setSms((prev) => ({ ...prev, phoneParam: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="sms-param-message" className="text-xs">
+                        Message field
+                      </Label>
+                      <Input
+                        id="sms-param-message"
+                        value={sms.messageParam}
+                        onChange={(e) =>
+                          setSms((prev) => ({ ...prev, messageParam: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="sms-param-sender" className="text-xs">
+                        Sender field
+                      </Label>
+                      <Input
+                        id="sms-param-sender"
+                        value={sms.senderIdParam}
+                        onChange={(e) =>
+                          setSms((prev) => ({ ...prev, senderIdParam: e.target.value }))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="sms-extra" className="text-xs">
+                      Extra parameters
+                    </Label>
+                    <Input
+                      id="sms-extra"
+                      value={sms.extraParams}
+                      onChange={(e) =>
+                        setSms((prev) => ({ ...prev, extraParams: e.target.value }))
+                      }
+                      placeholder="type=text&encoding=unicode"
+                    />
+                    <p className="text-xs text-slate-400">
+                      Sent as-is on every request. One <code>key=value</code> per line, or
+                      separated by <code>&amp;</code>.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="sms-otp-expiry">Code validity (minutes)</Label>
+                    <Input
+                      id="sms-otp-expiry"
+                      type="number"
+                      inputMode="numeric"
+                      min={OTP_EXPIRY_MIN_MINUTES}
+                      max={OTP_EXPIRY_MAX_MINUTES}
+                      value={sms.otpExpiryMinutes}
+                      onChange={(e) =>
+                        setSms((prev) => ({
+                          ...prev,
+                          otpExpiryMinutes: Number(e.target.value),
+                        }))
+                      }
+                      onBlur={(e) =>
+                        setSms((prev) => ({
+                          ...prev,
+                          otpExpiryMinutes: clampOtpExpiryMinutes(e.target.value),
+                        }))
+                      }
+                      className="sm:max-w-[160px]"
+                    />
+                    <p className="text-xs text-slate-400">
+                      How long a code stays valid after it is sent,{' '}
+                      {OTP_EXPIRY_MIN_MINUTES}–{OTP_EXPIRY_MAX_MINUTES} minutes. Uses{' '}
+                      <code>{'{minutes}'}</code> in the template below.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="sms-template">Message template</Label>
+                  <Textarea
+                    id="sms-template"
+                    rows={3}
+                    value={sms.messageTemplate}
+                    onChange={(e) =>
+                      setSms((prev) => ({ ...prev, messageTemplate: e.target.value }))
+                    }
+                  />
+                  <p className="text-xs text-slate-400">
+                    <code>{'{otp}'}</code> is replaced with the code and{' '}
+                    <code>{'{minutes}'}</code> with the validity set above. Codes expire
+                    after {clampOtpExpiryMinutes(sms.otpExpiryMinutes)} minutes; 5 wrong
+                    tries lock the attempt.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    onClick={() => void handleSaveSms()}
+                    disabled={savingSms}
+                    className="bg-slate-900 hover:bg-slate-800 text-white"
+                  >
+                    {savingSms ? (
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    ) : (
+                      <Save className="h-4 w-4 mr-2" />
+                    )}
+                    Save SMS settings
+                  </Button>
+                  <span
+                    className={`text-xs ${sms.enabled &&
+                      sms.enforceOnCheckout &&
+                      (!sms.gatewayUrl.trim() || !sms.apiKey.trim())
+                      ? 'font-medium text-rose-600'
+                      : 'text-slate-500'
+                      }`}
+                  >
+                    {sms.enabled && sms.enforceOnCheckout
+                      ? !sms.gatewayUrl.trim() || !sms.apiKey.trim()
+                        ? 'Enforced, but orders are being refused until the gateway is configured.'
+                        : 'Checkout currently requires a verified code.'
+                      : 'Checkout currently completes without a code.'}
+                  </span>
+                </div>
+
+                <div className="rounded-lg border border-sky-200 bg-sky-50/60 p-4 space-y-3">
+                  <div>
+                    <p className="text-sm font-medium text-sky-950">Send a test message</p>
+                    <p className="text-xs text-sky-800 mt-0.5">
+                      Uses the values above without saving them first, and shows exactly what
+                      your provider replied — the fastest way to spot a wrong key or field name.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                    <Input
+                      value={testSmsPhone}
+                      onChange={(e) => setTestSmsPhone(e.target.value)}
+                      placeholder="01XXXXXXXXX"
+                      inputMode="tel"
+                      className="sm:max-w-xs"
+                    />
+                    <Button
+                      variant="outline"
+                      onClick={() => void handleTestSms()}
+                      disabled={sendingTestSms}
+                    >
+                      {sendingTestSms ? (
+                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                      ) : (
+                        <Send className="h-4 w-4 mr-2" />
+                      )}
+                      Send test SMS
+                    </Button>
+                  </div>
+                </div>
+              </>
+            )}
           </CardContent>
         </Card>
       </div>

@@ -1,6 +1,10 @@
 import { db } from '@/lib/db'
 import { NextRequest, NextResponse } from 'next/server'
-import { findProductByParam, resolveProductSlugInput } from '@/lib/product-slug-db'
+import {
+  findProductByParam,
+  recordRetiredSlug,
+  resolveProductSlugInput,
+} from '@/lib/product-slug-db'
 import { inStockFromQuantity, normalizeStock } from '@/lib/stock'
 
 export async function GET(
@@ -45,6 +49,9 @@ export async function PUT(
       image: body.image ?? existing.image,
       excludeId: existing.id,
     })
+
+    // Renaming a product moves its URL; keep the old one redirecting.
+    await recordRetiredSlug(existing.id, existing.slug, slug)
 
     const product = await db.product.update({
       where: { id: existing.id },

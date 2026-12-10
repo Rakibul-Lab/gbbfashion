@@ -9,18 +9,21 @@ import {
   PAYMENT_STATUS,
   type PaymentMethod,
 } from '@/lib/payment'
-import {
-  buildProductName,
-  getAppBaseUrl,
-  initSslCommerzPayment,
-  resolveHostedGatewayUrl,
-} from '@/lib/sslcommerz'
 import { getSiteSettings } from '@/lib/site-settings'
-import { sendOrderInvoiceEmail } from '@/lib/order-invoice-mail'
+import { deductStockForOrderItems } from '@/lib/order-stock'
+import { finalizeOrder, syncCustomerProfile } from '@/lib/order-finalize'
 import {
-  deductStockForOrderItems,
-  restoreStockForOrderItems,
-} from '@/lib/order-stock'
+  SMS_OTP_RESEND_COOLDOWN_SECONDS,
+  isSmsCheckoutVerificationEnabled,
+  isSmsGatewayConfigured,
+  maskPhone,
+  normalizeBdPhone,
+} from '@/lib/sms'
+import {
+  SMS_PENDING_STATUS,
+  SMS_REUSE_WINDOW_MINUTES,
+  issueOtpForOrder,
+} from '@/lib/checkout-sms'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -99,6 +102,12 @@ export async function GET(request: NextRequest) {
         orderBy: { createdAt: 'desc' },
       })
       return NextResponse.json(orders)
+    }
+
+    // Full order book — admin only. Customers must use ?mine=1 above.
+    const session = await getServerSession(authOptions)
+    if (!session?.user || session.user.role !== 'admin') {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
     const orders = await db.order.findMany({
@@ -189,6 +198,46 @@ export async function POST(request: NextRequest) {
     const orderId = await createUniqueOrderId()
     const isOnline = paymentMethod === PAYMENT_METHODS.SSLCOMMERZ
 
+    // ─── SMS verification gate ────────────────────────────────────────────
+    // When the panel requires it, checkout stops here: we record the attempt
+    // and text a code, but nothing is reserved, emailed, or charged until the
+    // customer proves the number in /api/orders/verify-sms.
+    if (isSmsCheckoutVerificationEnabled(settings.sms)) {
+      // A blank API key / URL is a MISCONFIGURATION, not a provider outage.
+      // Fail-open must never apply here — doing so would silently skip
+      // verification for every order while the admin thinks it is enforced.
+      if (!isSmsGatewayConfigured(settings.sms)) {
+        console.error(
+          '[checkout] SMS verification is enforced but the gateway is not configured (missing URL or API key). Refusing the order instead of bypassing verification.'
+        )
+        return NextResponse.json(
+          {
+            error:
+              'Phone verification is temporarily unavailable. Please try again shortly.',
+          },
+          { status: 503 }
+        )
+      }
+
+      return await startSmsVerifiedCheckout({
+        request,
+        orderId,
+        sessionUserId: session?.user?.id ?? null,
+        customerName,
+        customerEmail: emailNormalized,
+        customerPhone,
+        shippingAddress,
+        city,
+        state,
+        zipCode,
+        totalAmount,
+        paymentMethod,
+        isOnline,
+        items,
+        failOpen: settings.sms.failOpen,
+      })
+    }
+
     let order
     try {
       order = await db.$transaction(async (tx) => {
@@ -244,200 +293,37 @@ export async function POST(request: NextRequest) {
       throw stockError
     }
 
-    if (session?.user?.id) {
-      try {
-        const sessionUser = await db.user.findUnique({
-          where: { id: session.user.id },
-          select: { id: true, role: true, name: true },
-        })
+    await syncCustomerProfile({
+      userId: session?.user?.id ?? null,
+      customerName,
+      customerPhone,
+      shippingAddress,
+      city,
+      state,
+      zipCode,
+    })
 
-        // NEVER overwrite an admin account from an order checkout!
-        if (sessionUser && sessionUser.role !== 'admin') {
-          await db.user.update({
-            where: { id: session.user.id },
-            data: {
-              // Keep customer's existing name if already set, only fill if empty
-              ...(sessionUser.name ? {} : { name: customerName }),
-              phone: customerPhone || null,
-              shippingAddress: shippingAddress || null,
-              city: city || null,
-              state: state || null,
-              zipCode: zipCode || null,
-            },
-          })
-        }
-      } catch (userUpdateErr) {
-        console.error('Failed to update customer user address after checkout:', userUpdateErr)
-      }
-    }
+    // The order row is saved; invoice + payment session are handled by the
+    // shared finalizer so this path and the SMS one can never drift.
+    const finalized = await finalizeOrder({
+      requestUrl: request.url,
+      order,
+      paymentMethod,
+    })
 
-    // Order is saved first and returned to the customer immediately.
-    // Invoice email runs in the background via SMTP_HOST (sapphire.premium.hostns.io).
-    // If SMTP connects → invoice is emailed. If not → order still succeeds.
-    let invoiceEmailQueued = false
-    if (emailNormalized) {
-      invoiceEmailQueued = true
-      void sendOrderInvoiceEmail({
-        id: order.id,
-        customerName: order.customerName,
-        customerEmail: order.customerEmail,
-        customerPhone: order.customerPhone,
-        shippingAddress: order.shippingAddress,
-        city: order.city,
-        state: order.state,
-        zipCode: order.zipCode,
-        totalAmount: order.totalAmount,
-        status: order.status,
-        paymentMethod: order.paymentMethod,
-        paymentStatus: order.paymentStatus,
-        createdAt: order.createdAt,
-        items: order.items.map((item) => ({
-          productName: item.productName,
-          quantity: item.quantity,
-          price: item.price,
-        })),
-      })
-        .then((mailResult) => {
-          if (!mailResult.ok) {
-            console.warn('[orders] invoice email skipped (order still complete):', mailResult.reason)
-          } else {
-            console.info('[orders] invoice email sent:', order.id)
-          }
-        })
-        .catch((mailError) => {
-          console.error('[orders] invoice email error (order still complete):', mailError)
-        })
-    }
-
-    if (!isOnline) {
+    if (!finalized.ok) {
       return NextResponse.json(
-        {
-          order,
-          payment: {
-            method: PAYMENT_METHODS.COD,
-            status: PAYMENT_STATUS.UNPAID,
-          },
-          invoiceEmailSent: false,
-          invoiceEmailQueued,
-        },
-        { status: 201 }
-      )
-    }
-
-    const baseUrl = getAppBaseUrl(request.url)
-    const sslPayload = {
-      total_amount: totalAmount,
-      currency: 'BDT',
-      tran_id: order.id,
-      success_url: `${baseUrl}/api/payments/sslcommerz/success`,
-      fail_url: `${baseUrl}/api/payments/sslcommerz/fail`,
-      cancel_url: `${baseUrl}/api/payments/sslcommerz/cancel`,
-      ipn_url: `${baseUrl}/api/payments/sslcommerz/ipn`,
-      shipping_method: 'Courier',
-      num_of_item: order.items.reduce((n, i) => n + i.quantity, 0) || 1,
-      product_name: buildProductName(order.items),
-      product_category: 'fashion',
-      product_profile: 'general',
-      cus_name: customerName,
-      cus_email: emailNormalized || 'guest@gbbfashion.com',
-      cus_add1: shippingAddress,
-      cus_city: city,
-      cus_state: state,
-      cus_postcode: zipCode,
-      cus_country: 'Bangladesh',
-      cus_phone: customerPhone,
-      ship_name: customerName,
-      ship_add1: shippingAddress,
-      ship_city: city,
-      ship_state: state,
-      ship_postcode: zipCode,
-      ship_country: 'Bangladesh',
-      value_a: order.id,
-      value_b: paymentMethod,
-    }
-
-    let gatewayUrl: string | undefined
-    try {
-      const sslRes = await initSslCommerzPayment(sslPayload)
-      gatewayUrl = resolveHostedGatewayUrl(sslRes)
-
-      if (!gatewayUrl || (sslRes.status || '').toUpperCase() !== 'SUCCESS') {
-        console.error('SSLCommerz init failed:', sslRes)
-        await db.$transaction(async (tx) => {
-          await restoreStockForOrderItems(
-            tx,
-            order.items.map((item) => ({
-              productId: item.productId,
-              productName: item.productName,
-              quantity: item.quantity,
-            }))
-          )
-          await tx.order.update({
-            where: { id: order.id },
-            data: {
-              paymentStatus: PAYMENT_STATUS.FAILED,
-              status: 'cancelled',
-              paymentMeta: JSON.stringify(sslRes),
-            },
-          })
-        })
-        return NextResponse.json(
-          {
-            error:
-              sslRes.failedreason ||
-              'Could not initialize SSLCommerz payment session',
-            orderId: order.id,
-          },
-          { status: 502 }
-        )
-      }
-
-      await db.order.update({
-        where: { id: order.id },
-        data: {
-          paymentMeta: JSON.stringify({
-            sessionkey: sslRes.sessionkey,
-            GatewayPageURL: gatewayUrl,
-          }),
-        },
-      })
-    } catch (error) {
-      console.error('SSLCommerz init exception:', error)
-      await db.$transaction(async (tx) => {
-        await restoreStockForOrderItems(
-          tx,
-          order.items.map((item) => ({
-            productId: item.productId,
-            productName: item.productName,
-            quantity: item.quantity,
-          }))
-        )
-        await tx.order.update({
-          where: { id: order.id },
-          data: {
-            paymentStatus: PAYMENT_STATUS.FAILED,
-            status: 'cancelled',
-            paymentMeta: JSON.stringify({
-              error: error instanceof Error ? error.message : 'init failed',
-            }),
-          },
-        })
-      })
-      return NextResponse.json(
-        { error: 'Payment gateway unavailable', orderId: order.id },
-        { status: 502 }
+        { error: finalized.error, orderId: finalized.orderId },
+        { status: finalized.status }
       )
     }
 
     return NextResponse.json(
       {
         order,
-        payment: {
-          method: PAYMENT_METHODS.SSLCOMMERZ,
-          status: PAYMENT_STATUS.PENDING,
-          gatewayUrl,
-        },
-        invoiceEmailQueued,
+        payment: finalized.payment,
+        invoiceEmailSent: false,
+        invoiceEmailQueued: finalized.invoiceEmailQueued,
       },
       { status: 201 }
     )
@@ -445,4 +331,246 @@ export async function POST(request: NextRequest) {
     console.error('Orders POST error:', error)
     return NextResponse.json({ error: 'Failed to create order' }, { status: 500 })
   }
+}
+
+// ─── SMS-verified checkout ────────────────────────────────────────────────
+// Stage one of the two-step flow. We persist the attempt and text a code, but
+// hold back everything that costs money or inventory until the customer proves
+// the number. Verification itself lives in /api/orders/verify-sms.
+type StartSmsCheckoutInput = {
+  request: NextRequest
+  orderId: string
+  sessionUserId: string | null
+  customerName: string
+  customerEmail: string
+  customerPhone: string
+  shippingAddress: string
+  city: string
+  state: string
+  zipCode: string
+  totalAmount: number
+  paymentMethod: PaymentMethod
+  isOnline: boolean
+  items: OrderItemInput[]
+  failOpen: boolean
+}
+
+async function startSmsVerifiedCheckout(
+  input: StartSmsCheckoutInput
+): Promise<NextResponse> {
+  const {
+    request,
+    orderId,
+    sessionUserId,
+    customerName,
+    customerEmail,
+    customerPhone,
+    shippingAddress,
+    city,
+    state,
+    zipCode,
+    totalAmount,
+    paymentMethod,
+    isOnline,
+    items,
+    failOpen,
+  } = input
+
+  const normalizedPhone = normalizeBdPhone(customerPhone)
+  const itemRows = items.map((item) => ({
+    productId: item.productId,
+    productName: item.productName,
+    quantity: item.quantity,
+    price: item.price,
+  }))
+
+  // A retry after a mistyped code must not litter the order table with
+  // duplicates — reuse the last unresolved attempt for this phone.
+  const reuseSince = new Date(
+    Date.now() - SMS_REUSE_WINDOW_MINUTES * 60 * 1000
+  )
+  const existing = await db.order.findFirst({
+    where: {
+      status: SMS_PENDING_STATUS,
+      smsVerified: false,
+      customerPhone: {
+        in: [customerPhone.trim(), normalizedPhone].filter(Boolean),
+      },
+      createdAt: { gte: reuseSince },
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true },
+  })
+
+  let targetOrderId: string
+
+  if (existing) {
+    targetOrderId = existing.id
+    await db.$transaction(async (tx) => {
+      await tx.orderItem.deleteMany({ where: { orderId: existing.id } })
+      await tx.order.update({
+        where: { id: existing.id },
+        data: {
+          userId: sessionUserId ?? null,
+          customerName,
+          customerEmail,
+          customerPhone,
+          shippingAddress,
+          city,
+          state,
+          zipCode,
+          totalAmount,
+          paymentMethod,
+          status: SMS_PENDING_STATUS,
+          smsVerificationRequired: true,
+          smsOtpAttempts: 0,
+          smsFailReason: null,
+          items: { create: itemRows },
+        },
+      })
+    })
+  } else {
+    targetOrderId = orderId
+    await db.order.create({
+      data: {
+        id: orderId,
+        userId: sessionUserId ?? null,
+        customerName,
+        customerEmail,
+        customerPhone,
+        shippingAddress,
+        city,
+        state,
+        zipCode,
+        totalAmount,
+        status: SMS_PENDING_STATUS,
+        paymentMethod,
+        // No stock reserved, no gateway session — nothing is owed yet.
+        paymentStatus: PAYMENT_STATUS.UNPAID,
+        transactionId: null,
+        smsVerificationRequired: true,
+        items: { create: itemRows },
+      },
+    })
+  }
+
+  const issued = await issueOtpForOrder({
+    orderId: targetOrderId,
+    phone: normalizedPhone,
+    // Re-submitting checkout is itself the retry; the hourly cap still applies.
+    enforceCooldown: false,
+  })
+
+  if (issued.ok) {
+    return NextResponse.json(
+      {
+        smsRequired: true,
+        orderId: targetOrderId,
+        phoneMasked: maskPhone(normalizedPhone),
+        expiresAt: issued.expiresAt.toISOString(),
+        expiresInMinutes: issued.expiresInMinutes,
+        resendCooldownSeconds: SMS_OTP_RESEND_COOLDOWN_SECONDS,
+      },
+      { status: 202 }
+    )
+  }
+
+  // Throttled. Deliberately NOT eligible for fail-open — otherwise spamming
+  // checkout would be a free way to skip verification entirely.
+  if (issued.retryAfterSeconds) {
+    return NextResponse.json(
+      {
+        error: issued.error,
+        retryAfterSeconds: issued.retryAfterSeconds,
+        orderId: targetOrderId,
+      },
+      { status: 429 }
+    )
+  }
+
+  // The gateway itself is broken (bad key, provider down, timeout).
+  if (!failOpen) {
+    await db.order.update({
+      where: { id: targetOrderId },
+      data: { status: 'cancelled', smsFailReason: 'gateway_error' },
+    })
+    return NextResponse.json(
+      {
+        error:
+          'We could not send your verification code right now. Please try again in a moment.',
+        orderId: targetOrderId,
+      },
+      { status: 502 }
+    )
+  }
+
+  // Fail open: take the sale, flag it loudly for the admin as unverified.
+  const persisted = await db.order.update({
+    where: { id: targetOrderId },
+    data: {
+      status: 'pending',
+      smsFailReason: 'gateway_error',
+      // The code never reached the customer — don't leave a live digest behind.
+      smsOtpHash: null,
+      smsOtpExpiresAt: null,
+      ...(isOnline ? { transactionId: targetOrderId } : {}),
+    },
+    include: { items: true },
+  })
+
+  try {
+    await db.$transaction(async (tx) => {
+      await deductStockForOrderItems(
+        tx,
+        persisted.items.map((item) => ({
+          productId: item.productId,
+          productName: item.productName,
+          quantity: item.quantity,
+        }))
+      )
+    })
+  } catch (stockError) {
+    const message =
+      stockError instanceof Error ? stockError.message : 'Insufficient stock'
+    await db.order.update({
+      where: { id: targetOrderId },
+      data: { status: 'cancelled', smsFailReason: 'out_of_stock' },
+    })
+    return NextResponse.json({ error: message }, { status: 409 })
+  }
+
+  await syncCustomerProfile({
+    userId: sessionUserId,
+    customerName,
+    customerPhone,
+    shippingAddress,
+    city,
+    state,
+    zipCode,
+  })
+
+  const finalized = await finalizeOrder({
+    requestUrl: request.url,
+    order: persisted,
+    paymentMethod,
+  })
+
+  if (!finalized.ok) {
+    return NextResponse.json(
+      { error: finalized.error, orderId: finalized.orderId },
+      { status: finalized.status }
+    )
+  }
+
+  return NextResponse.json(
+    {
+      order: persisted,
+      payment: finalized.payment,
+      smsVerified: false,
+      smsGatewayError: true,
+      invoiceEmailSent: false,
+      invoiceEmailQueued: finalized.invoiceEmailQueued,
+    },
+    { status: 201 }
+  )
 }

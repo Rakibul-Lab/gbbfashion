@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { parseOrderItemFields } from '@/lib/order-items'
+import { toClientError } from '@/lib/api-error'
 import {
-  buildExchangeProductName,
+  isProductSwap,
   isReturnType,
   remainingReturnableQty,
+  resolveExchangeProductName,
   resolveExchangeUnitPrice,
   resolveStatusAfterPendingReturn,
   RETURN_RECORD_STATUS,
@@ -90,10 +92,19 @@ export async function POST(
     )
     const remaining = remainingReturnableQty(order.items, priorItems)
 
+    // Replacement products named by the body must be loaded too, since an
+    // exchange may swap to a product that is not on the order at all.
     const productIds = [
       ...new Set(
-        order.items
-          .map((i) => i.productId)
+        [
+          ...order.items.map((i) => i.productId),
+          ...rawItems.map((raw) =>
+            raw && typeof raw === 'object'
+              ? (raw as Record<string, unknown>).exchangeProductId
+              : null
+          ),
+        ]
+          .map((pid) => (typeof pid === 'string' && pid.trim() ? pid.trim() : null))
           .filter((pid): pid is string => Boolean(pid))
       ),
     ]
@@ -102,6 +113,7 @@ export async function POST(
           where: { id: { in: productIds } },
           select: {
             id: true,
+            name: true,
             price: true,
             originalPrice: true,
             galleryImages: true,
@@ -120,6 +132,7 @@ export async function POST(
       exchangeSize: string | null
       exchangeProductName: string | null
       exchangeUnitPrice: number | null
+      exchangeProductId: string | null
     }
 
     const built: BuiltLine[] = []
@@ -178,9 +191,31 @@ export async function POST(
         }
       }
 
-      const product = orderItem.productId
-        ? productById.get(orderItem.productId)
-        : null
+      // Optional swap to a different product entirely.
+      const rawSwapId =
+        typeof row.exchangeProductId === 'string' && row.exchangeProductId.trim()
+          ? row.exchangeProductId.trim()
+          : null
+      const swapId =
+        type === RETURN_TYPES.EXCHANGE &&
+        isProductSwap(orderItem.productId, rawSwapId)
+          ? rawSwapId
+          : null
+      if (swapId && !productById.has(swapId)) {
+        return NextResponse.json(
+          { error: `Replacement product not found: ${swapId}` },
+          { status: 400 }
+        )
+      }
+
+      // Price and name come from the replacement product when swapping.
+      const replacement = swapId ? productById.get(swapId) : null
+      const product = replacement
+        ? replacement
+        : orderItem.productId
+          ? productById.get(orderItem.productId)
+          : null
+
       const exchangeUnitPrice =
         type === RETURN_TYPES.EXCHANGE
           ? resolveExchangeUnitPrice(
@@ -193,11 +228,12 @@ export async function POST(
 
       const exchangeProductName =
         type === RETURN_TYPES.EXCHANGE
-          ? buildExchangeProductName(
-              orderItem.productName,
-              nextColor,
-              nextSize
-            )
+          ? resolveExchangeProductName({
+              originalProductName: orderItem.productName,
+              replacementProductName: replacement?.name ?? null,
+              color: nextColor,
+              size: nextSize,
+            })
           : null
 
       built.push({
@@ -207,6 +243,7 @@ export async function POST(
         exchangeSize: nextSize,
         exchangeProductName,
         exchangeUnitPrice,
+        exchangeProductId: swapId,
       })
     }
 
@@ -266,6 +303,7 @@ export async function POST(
               exchangeProductName: line.exchangeProductName,
               exchangeColor: line.exchangeColor,
               exchangeSize: line.exchangeSize,
+              exchangeProductId: line.exchangeProductId,
             })),
           },
         },
@@ -287,7 +325,7 @@ export async function POST(
     return NextResponse.json(result)
   } catch (error) {
     console.error('Order returns POST error:', error)
-    const message = error instanceof Error ? error.message : 'Failed to process return'
-    return NextResponse.json({ error: message }, { status: 500 })
+    const { message, status } = toClientError(error, 'Failed to process return')
+    return NextResponse.json({ error: message }, { status })
   }
 }

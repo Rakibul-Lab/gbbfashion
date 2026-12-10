@@ -7,6 +7,7 @@ import {
   categorySubCategories,
 } from '@/lib/categories'
 import { parseShopSlug } from '@/lib/shop-navigation'
+import { productUrlPath } from '@/lib/product-slug'
 
 export const siteConfig = {
   name: 'GBB Fashion',
@@ -220,36 +221,45 @@ export function getProductMetadata(product: {
   image: string
   category: string
   price: number
-}): Metadata {
-  const title = product.name
-  const description =
-    product.description.length > 155
-      ? `${product.description.slice(0, 152)}...`
-      : product.description
+},
+/** Colour variant this page represents, if any. */
+options?: { color?: string | null; image?: string | null }
+): Metadata {
+  const color = options?.color?.trim() || ''
+  // Colour pages get their own title/description/image so each indexed variant
+  // is distinct rather than a near-duplicate of the base product.
+  const title = color ? `${product.name} — ${color}` : product.name
+  const base = color
+    ? `${product.name} in ${color}. ${product.description}`
+    : product.description
+  const description = base.length > 155 ? `${base.slice(0, 152)}...` : base
 
   return buildPageMetadata({
     title,
     description,
-    path: product.slug ? `/products/${product.slug}` : `/products/${product.id}`,
-    image: product.image,
+    path: productUrlPath(product, color || null),
+    image: options?.image?.trim() || product.image,
   })
 }
 
-export function getProductBreadcrumbs(product: {
-  id: string
-  slug?: string | null
-  name: string
-  category: string
-}) {
+export function getProductBreadcrumbs(
+  product: {
+    id: string
+    slug?: string | null
+    name: string
+    category: string
+  },
+  color?: string | null
+) {
   const categoryLabel =
     navCategories.find((c) => c.value === product.category)?.label ?? product.category
-
-  return getBreadcrumbJsonLd([
+  const trail = [
     { name: 'Home', path: '/' },
     { name: categoryLabel, path: `/collections/${product.category}` },
-    {
-      name: product.name,
-      path: product.slug ? `/products/${product.slug}` : `/products/${product.id}`,
-    },
-  ])
+    { name: product.name, path: productUrlPath(product) },
+  ]
+  if (color?.trim()) {
+    trail.push({ name: color.trim(), path: productUrlPath(product, color) })
+  }
+  return getBreadcrumbJsonLd(trail)
 }

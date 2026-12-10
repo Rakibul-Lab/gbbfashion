@@ -84,6 +84,38 @@ export function buildExchangeProductName(
   return buildOrderItemProductName(parsed.baseName, color, size)
 }
 
+/**
+ * Name for the replacement line.
+ *
+ * When the exchange swaps to a different product, that product's own name is
+ * the base; otherwise the original line's base name is kept so an unrelated
+ * suffix is never invented.
+ */
+export function resolveExchangeProductName(opts: {
+  originalProductName: string
+  replacementProductName?: string | null
+  color?: string | null
+  size?: string | null
+}): string {
+  const replacement = opts.replacementProductName?.trim()
+  if (replacement) {
+    return buildOrderItemProductName(replacement, opts.color, opts.size)
+  }
+  return buildExchangeProductName(
+    opts.originalProductName,
+    opts.color,
+    opts.size
+  )
+}
+
+/** True when this exchange line moves to a different product entirely. */
+export function isProductSwap(
+  originalProductId: string | null | undefined,
+  exchangeProductId: string | null | undefined
+): boolean {
+  return Boolean(exchangeProductId) && exchangeProductId !== originalProductId
+}
+
 /** Unit price for a product color/size from catalog (falls back to product / line price). */
 export function resolveExchangeUnitPrice(
   product: {
@@ -121,26 +153,10 @@ export function resolveExchangeUnitPrice(
   return Math.round(pricing.price * 100) / 100
 }
 
-/** Preserve shipping while rebuilding order total from line items. */
-export function orderTotalFromItems(
-  items: Array<{ price: number; quantity: number }>,
-  previousTotal: number,
-  previousItems: Array<{ price: number; quantity: number }>
-): number {
-  const oldSubtotal = previousItems.reduce(
-    (sum, item) => sum + item.price * item.quantity,
-    0
-  )
-  const newSubtotal = items.reduce(
-    (sum, item) => sum + item.price * item.quantity,
-    0
-  )
-  const shipping = Math.max(
-    0,
-    Math.round((previousTotal - oldSubtotal) * 100) / 100
-  )
-  return Math.round((newSubtotal + shipping) * 100) / 100
-}
+// orderTotalFromItems was removed: it inferred shipping as
+// (previousTotal − oldSubtotal), which is only correct on an order with no
+// discounts. Use orderTotals / totalForItems from lib/order-money instead —
+// they are the single source of truth for subtotal, discounts and shipping.
 
 /** Pending RMA moves the order into a confirmation phase. */
 export function resolveStatusAfterPendingReturn(type: ReturnType): 'returning' | 'exchanging' {

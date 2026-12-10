@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type FocusEvent, type MouseEvent } from 'react'
 import {
+  ArrowLeft,
   Calendar,
   CheckCircle2,
   CreditCard,
@@ -9,7 +10,7 @@ import {
   MapPin,
   Package,
   Pencil,
-  Percent,
+  Plus,
   Save,
   Tag,
   Trash2,
@@ -45,30 +46,101 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import type { InvoiceOrder } from '@/components/order-invoice'
+import { ProductCombobox } from '@/components/product-combobox'
 import {
   orderItemBaseName,
   parseOrderItemFields,
   resolveOrderItemArticleNumber,
 } from '@/lib/order-items'
-import { parseGalleryImages } from '@/lib/product-colors'
 import {
-  orderLineSubtotal,
+  parseGalleryImages,
+  type ProductColorVariant,
+} from '@/lib/product-colors'
+import {
   paymentBalance,
   paymentMethodLabel,
   paymentStatusLabel,
 } from '@/lib/payment'
+import {
+  lineDiscount,
+  orderTotals,
+  resolveDiscountInput,
+} from '@/lib/order-money'
 import { toast } from 'sonner'
 
 type ProductVariantSource = {
   id: string
+  name?: string
+  price?: number
+  image?: string
+  category?: string
+  stock?: number
   galleryImages: string | null
 }
 
-type ItemDraft = {
+type AddItemDraft = {
+  productId: string
   color: string
   size: string
   quantity: string
   price: string
+  discount: string
+  discountMode: DiscountMode
+}
+
+const EMPTY_ADD_DRAFT: AddItemDraft = {
+  productId: '',
+  color: '',
+  size: '',
+  quantity: '1',
+  price: '',
+  discount: '',
+  discountMode: 'amount',
+}
+
+type DiscountMode = 'amount' | 'percent'
+
+type ItemDraft = {
+  productId: string
+  color: string
+  size: string
+  quantity: string
+  price: string
+  /** Raw entry; interpreted per discountMode and resolved to money on save. */
+  discount: string
+  discountMode: DiscountMode
+}
+
+/**
+ * The colour variant whose sizes should be offered.
+ *
+ * Falls back to the sole variant when a product has exactly one colour, so
+ * single-colour products still expose their sizes before a colour is picked.
+ */
+function variantForColor(
+  variants: ProductColorVariant[],
+  color: string,
+): ProductColorVariant | undefined {
+  const key = color.trim().toLowerCase()
+  if (key) {
+    const exact = variants.find((v) => v.name.trim().toLowerCase() === key)
+    if (exact) return exact
+  }
+  return variants.length === 1 ? variants[0] : undefined
+}
+
+function sizeLabelsForColor(variants: ProductColorVariant[], color: string): string[] {
+  return (variantForColor(variants, color)?.sizes || []).map((s) => s.label)
+}
+
+/** True when any colour of this product defines sizes. */
+function productDefinesSizes(variants: ProductColorVariant[]): boolean {
+  return variants.some((v) => (v.sizes?.length ?? 0) > 0)
+}
+
+/** Colour to preselect when a product is chosen — only when it is unambiguous. */
+function defaultColorForProduct(variants: ProductColorVariant[]): string {
+  return variants.length === 1 ? variants[0].name : ''
 }
 
 function formatAddress(order: InvoiceOrder) {
@@ -90,15 +162,21 @@ function formatMoney(amount: number, symbol = '৳') {
 function draftFromItem(item: InvoiceOrder['items'][number]): ItemDraft {
   const parsed = parseOrderItemFields(item)
   return {
+    productId: item.productId ?? '',
     color: parsed.color,
     size: parsed.size,
     quantity: String(parsed.quantity),
     price: String(Math.round(parsed.price)),
+    discount: item.discount ? String(Math.round(item.discount)) : '',
+    discountMode: 'amount',
   }
 }
 
 function draftsEqual(a: ItemDraft, b: ItemDraft) {
   return (
+    a.productId === b.productId &&
+    a.discount === b.discount &&
+    a.discountMode === b.discountMode &&
     a.color === b.color &&
     a.size === b.size &&
     a.quantity === b.quantity &&
@@ -134,6 +212,7 @@ function focusNumericInputEnd(e: FocusEvent<HTMLInputElement> | MouseEvent<HTMLI
 
 interface OrderConfirmDialogProps {
   open: boolean
+  /** In page mode this is the "go back" signal — the parent handles navigation. */
   onOpenChange: (open: boolean) => void
   order: InvoiceOrder | null
   products?: ProductVariantSource[]
@@ -142,6 +221,12 @@ interface OrderConfirmDialogProps {
   onConfirm: () => void
   onOrderUpdated?: (order: InvoiceOrder) => void
   onCancelOrder?: (orderId: string) => Promise<void> | void
+  /**
+   * 'dialog' renders inside a Radix modal; 'page' renders the same body as a
+   * plain full-width card for the admin's order-confirm page. Radix's Title and
+   * Description need dialog context, so page mode swaps them for headings.
+   */
+  variant?: 'dialog' | 'page'
 }
 
 export function OrderConfirmDialog({
@@ -154,7 +239,9 @@ export function OrderConfirmDialog({
   onConfirm,
   onOrderUpdated,
   onCancelOrder,
+  variant = 'dialog',
 }: OrderConfirmDialogProps) {
+  const isPage = variant === 'page'
   const [localOrder, setLocalOrder] = useState<InvoiceOrder | null>(order)
   const [editingRows, setEditingRows] = useState<Record<string, boolean>>({})
   const [drafts, setDrafts] = useState<Record<string, ItemDraft>>({})
@@ -176,10 +263,16 @@ export function OrderConfirmDialog({
   })
   const [savingCustomer, setSavingCustomer] = useState(false)
 
+  // Add-product state
+  const [isAddingProduct, setIsAddingProduct] = useState(false)
+  const [addDraft, setAddDraft] = useState<AddItemDraft>(EMPTY_ADD_DRAFT)
+  const [addingProduct, setAddingProduct] = useState(false)
+
   // Shipping & Discount editing state
   const [isEditingFinancials, setIsEditingFinancials] = useState(false)
   const [shippingDraft, setShippingDraft] = useState('0')
   const [discountDraft, setDiscountDraft] = useState('0')
+  const [discountMode, setDiscountMode] = useState<DiscountMode>('amount')
   const [savingFinancials, setSavingFinancials] = useState(false)
 
   useEffect(() => {
@@ -190,6 +283,8 @@ export function OrderConfirmDialog({
       setSavedDrafts({})
       setIsEditingCustomer(false)
       setIsEditingFinancials(false)
+      setIsAddingProduct(false)
+      setAddDraft(EMPTY_ADD_DRAFT)
       return
     }
     setLocalOrder(order)
@@ -202,6 +297,8 @@ export function OrderConfirmDialog({
     setEditingRows({})
     setIsEditingCustomer(false)
     setIsEditingFinancials(false)
+    setIsAddingProduct(false)
+    setAddDraft(EMPTY_ADD_DRAFT)
 
     setCustomerDraft({
       name: order.customerName || '',
@@ -213,10 +310,12 @@ export function OrderConfirmDialog({
       zipCode: order.zipCode || '',
     })
 
-    const initialSubtotal = orderLineSubtotal(order.items)
-    const initialShipping = Math.max(0, Math.round((order.totalAmount - initialSubtotal) * 100) / 100)
-    setShippingDraft(String(initialShipping))
-    setDiscountDraft('0')
+    const initial = orderTotals(order)
+    setShippingDraft(String(initial.shipping))
+    setDiscountDraft(
+      initial.orderDiscount ? String(Math.round(initial.orderDiscount)) : '0',
+    )
+    setDiscountMode('amount')
   }, [order])
 
   const productMap = useMemo(() => {
@@ -272,16 +371,30 @@ export function OrderConfirmDialog({
       return
     }
 
+    // Percentages resolve against this line's gross so the stored value — and
+    // therefore the invoice — is always a concrete amount.
+    const discount = resolveDiscountInput(
+      parseIntegerField(draft.discount, 0),
+      draft.discountMode,
+      price * quantity,
+    )
+    if (draft.discountMode === 'percent' && parseIntegerField(draft.discount, 0) > 100) {
+      toast.error('Percentage discount cannot exceed 100%')
+      return
+    }
+
     setSavingItemId(itemId)
     try {
       const res = await fetch(`/api/orders/${localOrder.id}/items/${itemId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          productId: draft.productId || undefined,
           color: draft.color,
           size: draft.size,
           quantity,
           price,
+          discount,
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -353,6 +466,67 @@ export function OrderConfirmDialog({
     }
   }
 
+  const handleAddProduct = async () => {
+    if (!localOrder) return
+    if (!addDraft.productId) {
+      toast.error('Select a product to add')
+      return
+    }
+    const quantity = parseIntegerField(addDraft.quantity)
+    if (!addDraft.quantity.trim() || quantity < 1) {
+      toast.error('Quantity must be a whole number of at least 1')
+      return
+    }
+    if (addDraft.price.trim() && parseIntegerField(addDraft.price) < 0) {
+      toast.error('Enter a valid whole-number price')
+      return
+    }
+
+    setAddingProduct(true)
+    try {
+      const res = await fetch(`/api/orders/${localOrder.id}/items`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: addDraft.productId,
+          color: addDraft.color,
+          size: addDraft.size,
+          quantity,
+          // Blank price means "use the product's current price" (server-side).
+          price: addDraft.price.trim() ? parseIntegerField(addDraft.price) : undefined,
+          discount: resolveDiscountInput(
+            parseIntegerField(addDraft.discount, 0),
+            addDraft.discountMode,
+            parseIntegerField(addDraft.price, Math.round(addProduct?.price ?? 0)) *
+              quantity,
+          ),
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Failed to add product',
+        )
+      }
+
+      setLocalOrder(data)
+      const refreshed: Record<string, ItemDraft> = {}
+      for (const item of data.items) {
+        refreshed[item.id] = draftFromItem(item)
+      }
+      setDrafts(refreshed)
+      setSavedDrafts(refreshed)
+      setIsAddingProduct(false)
+      setAddDraft(EMPTY_ADD_DRAFT)
+      onOrderUpdated?.(data)
+      toast.success('Product added — stock & order total updated')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to add product')
+    } finally {
+      setAddingProduct(false)
+    }
+  }
+
   const handleSaveCustomer = async () => {
     if (!localOrder) return
     if (!customerDraft.name.trim()) {
@@ -400,10 +574,19 @@ export function OrderConfirmDialog({
 
   const handleSaveFinancials = async () => {
     if (!localOrder) return
-    const subtotal = orderLineSubtotal(localOrder.items)
+    const current = orderTotals(localOrder)
     const newShipping = Math.max(0, parseIntegerField(shippingDraft, 0))
-    const discount = Math.max(0, parseIntegerField(discountDraft, 0))
-    const newTotal = Math.max(0, Math.round((subtotal + newShipping - discount) * 100) / 100)
+    const entered = Math.max(0, parseIntegerField(discountDraft, 0))
+    if (discountMode === 'percent' && entered > 100) {
+      toast.error('Percentage discount cannot exceed 100%')
+      return
+    }
+    // Percent resolves against the goods value left after per-item discounts.
+    const discount = resolveDiscountInput(
+      entered,
+      discountMode,
+      Math.max(0, current.subtotal - current.itemsDiscount),
+    )
 
     setSavingFinancials(true)
     try {
@@ -411,7 +594,10 @@ export function OrderConfirmDialog({
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          totalAmount: newTotal,
+          // The server recomputes totalAmount from these so the stored
+          // discount and the total can never disagree.
+          discount,
+          shipping: newShipping,
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -463,8 +649,8 @@ export function OrderConfirmDialog({
 
   if (!localOrder) return null
 
-  const subtotal = orderLineSubtotal(localOrder.items)
-  const shipping = Math.max(0, Math.round((localOrder.totalAmount - subtotal) * 100) / 100)
+  const totals = orderTotals(localOrder)
+  const { subtotal, itemsDiscount, orderDiscount, shipping } = totals
   const { amountDue } = paymentBalance({
     totalAmount: localOrder.totalAmount,
     paymentStatus: localOrder.paymentStatus,
@@ -478,46 +664,160 @@ export function OrderConfirmDialog({
   })
   const anyRowEditing = Object.values(editingRows).some(Boolean)
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-3xl gap-0 p-0 overflow-hidden border-slate-200 max-h-[90vh] flex flex-col">
-        <div className="h-1 bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-500 shrink-0" />
+  // Variant options for the add-product form, resolved the same way as a row's.
+  const addProduct = addDraft.productId ? productMap.get(addDraft.productId) : undefined
+  const addVariants = addProduct ? parseGalleryImages(addProduct.galleryImages) : []
+  const addColorOptions = addVariants.map((v) => v.name)
+  const addSizeOptions = sizeLabelsForColor(addVariants, addDraft.color)
+  const addAwaitingColorForSizes =
+    addSizeOptions.length === 0 &&
+    productDefinesSizes(addVariants) &&
+    !addDraft.color.trim()
+  const addLineGross =
+    parseIntegerField(addDraft.quantity) *
+    parseIntegerField(addDraft.price, Math.round(addProduct?.price ?? 0))
+  const addLineTotal = Math.max(
+    0,
+    addLineGross -
+      resolveDiscountInput(
+        parseIntegerField(addDraft.discount, 0),
+        addDraft.discountMode,
+        addLineGross,
+      ),
+  )
+  const busy =
+    confirming ||
+    savingItemId !== null ||
+    deletingItemId !== null ||
+    addingProduct ||
+    cancellingOrder
 
-        <div className="px-5 pt-4 pb-2 shrink-0">
-          <DialogHeader className="text-left space-y-1">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[10px] uppercase tracking-[0.18em] text-slate-400 font-medium">
-                  Review order
-                </p>
-                <DialogTitle className="text-lg font-bold text-slate-900 font-mono tracking-tight">
-                  {localOrder.id}
-                </DialogTitle>
-                <DialogDescription className="text-xs text-slate-500">
-                  Turn on Edit for only the products you need to change, then Save each row.
-                </DialogDescription>
+  const content = (
+    <>
+        {!isPage && (
+          <div className="h-1 bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-500 shrink-0" />
+        )}
+
+        {isPage ? (
+          <header className="relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-900 text-white shadow-sm">
+            {/* Soft brand wash so the header reads as a hero, not a plain bar. */}
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-0 bg-[radial-gradient(900px_circle_at_0%_0%,rgba(16,185,129,0.30),transparent_55%),radial-gradient(700px_circle_at_100%_100%,rgba(20,184,166,0.22),transparent_55%)]"
+            />
+            <div className="relative px-5 py-4 sm:px-6 sm:py-5">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-[0.2em] text-emerald-300/90">
+                    Review order
+                  </p>
+                  <h1 className="mt-1 font-mono text-xl font-bold tracking-tight text-white sm:text-2xl">
+                    {localOrder.id}
+                  </h1>
+                  <p className="mt-1 text-sm text-slate-300">Placed {orderDate}</p>
+                </div>
+                <div className="flex flex-col items-start gap-2 sm:items-end">
+                  <Badge className="border-amber-400/30 bg-amber-400/15 text-xs font-semibold uppercase tracking-wider text-amber-200">
+                    Pending
+                  </Badge>
+                  <div className="sm:text-right">
+                    <p className="text-xs uppercase tracking-wider text-slate-400">
+                      Order total
+                    </p>
+                    <p className="font-mono text-xl font-bold tabular-nums text-white">
+                      {formatMoney(localOrder.totalAmount, currencySymbol)}
+                    </p>
+                  </div>
+                </div>
               </div>
-              <Badge className="bg-amber-100 text-amber-800 border-amber-200 shrink-0 text-[10px]">
-                Pending
-              </Badge>
-            </div>
-          </DialogHeader>
-        </div>
 
-        <div className="px-5 pb-2 space-y-2.5 flex-1 min-h-0 overflow-y-auto max-h-[min(42vh,340px)]">
-          <div className="grid sm:grid-cols-2 gap-2">
-            <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 space-y-1.5">
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {[
+                  {
+                    label: 'Items',
+                    value: String(localOrder.items.length),
+                  },
+                  {
+                    label: 'Payment',
+                    value: paymentMethodLabel(localOrder.paymentMethod),
+                  },
+                  {
+                    label: 'Status',
+                    value: paymentStatusLabel(localOrder.paymentStatus),
+                  },
+                  {
+                    label: 'Amount due',
+                    value:
+                      amountDue > 0 && localOrder.paymentStatus !== 'paid'
+                        ? formatMoney(amountDue, currencySymbol)
+                        : '—',
+                  },
+                ].map((stat) => (
+                  <div
+                    key={stat.label}
+                    className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 backdrop-blur-sm"
+                  >
+                    <p className="text-xs uppercase tracking-wider text-slate-400">
+                      {stat.label}
+                    </p>
+                    <p className="mt-0.5 truncate text-sm font-semibold text-white">
+                      {stat.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </header>
+        ) : (
+          <div className="px-5 pt-4 pb-2 shrink-0">
+            <DialogHeader className="text-left space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs uppercase tracking-[0.18em] text-slate-400 font-medium">
+                    Review order
+                  </p>
+                  <DialogTitle className="text-lg font-bold text-slate-900 font-mono tracking-tight">
+                    {localOrder.id}
+                  </DialogTitle>
+                  <DialogDescription className="text-sm text-slate-500">
+                    Turn on Edit for only the products you need to change, then Save each row.
+                  </DialogDescription>
+                </div>
+                <Badge className="bg-amber-100 text-amber-800 border-amber-200 shrink-0 text-xs">
+                  Pending
+                </Badge>
+              </div>
+            </DialogHeader>
+          </div>
+        )}
+
+        {/* The modal clamps its body height; the page lets content flow instead. */}
+        <div
+          className={
+            isPage
+              ? 'mt-4 space-y-4'
+              : 'px-5 pb-2 space-y-2.5 flex-1 min-h-0 overflow-y-auto max-h-[min(42vh,340px)]'
+          }
+        >
+          <div className={isPage ? 'grid gap-4 lg:grid-cols-2' : 'grid sm:grid-cols-2 gap-2'}>
+            <section
+              className={
+                isPage
+                  ? 'rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2'
+                  : 'rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 space-y-1.5'
+              }
+            >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-slate-700">
                   <User className="h-3.5 w-3.5 text-emerald-700" />
-                  <h3 className="text-xs font-semibold">Customer</h3>
+                  <h3 className="text-sm font-semibold">Customer</h3>
                 </div>
                 {!isEditingCustomer ? (
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-6 px-1.5 text-[11px] text-slate-600 hover:text-slate-900"
+                    className="h-8 px-1.5 text-xs text-slate-600 hover:text-slate-900"
                     onClick={() => {
                       setCustomerDraft({
                         name: localOrder.customerName || '',
@@ -540,7 +840,7 @@ export function OrderConfirmDialog({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-6 px-1.5 text-[11px] text-slate-500 hover:text-slate-700"
+                      className="h-8 px-1.5 text-xs text-slate-500 hover:text-slate-700"
                       disabled={savingCustomer}
                       onClick={() => setIsEditingCustomer(false)}
                     >
@@ -549,7 +849,7 @@ export function OrderConfirmDialog({
                     <Button
                       type="button"
                       size="sm"
-                      className="h-6 px-2 text-[11px] bg-slate-900 hover:bg-slate-800 text-white"
+                      className="h-8 px-2 text-xs bg-slate-900 hover:bg-slate-800 text-white"
                       disabled={savingCustomer}
                       onClick={() => void handleSaveCustomer()}
                     >
@@ -565,7 +865,7 @@ export function OrderConfirmDialog({
               </div>
 
               {!isEditingCustomer ? (
-                <div className="text-xs leading-snug">
+                <div className="text-sm leading-snug">
                   <p className="font-medium text-slate-900">{localOrder.customerName}</p>
                   <p className="text-slate-600">{localOrder.customerEmail || '—'}</p>
                   <p className="text-slate-600">{localOrder.customerPhone}</p>
@@ -573,30 +873,30 @@ export function OrderConfirmDialog({
               ) : (
                 <div className="space-y-1.5 pt-0.5">
                   <div>
-                    <label className="text-[10px] text-slate-500 font-medium block">Name</label>
+                    <label className="text-xs text-slate-500 font-medium block">Name</label>
                     <Input
                       value={customerDraft.name}
                       onChange={(e) => setCustomerDraft((p) => ({ ...p, name: e.target.value }))}
-                      className="h-7 text-xs bg-white"
+                      className="h-9 text-sm bg-white"
                       placeholder="Customer Name"
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     <div>
-                      <label className="text-[10px] text-slate-500 font-medium block">Phone</label>
+                      <label className="text-xs text-slate-500 font-medium block">Phone</label>
                       <Input
                         value={customerDraft.phone}
                         onChange={(e) => setCustomerDraft((p) => ({ ...p, phone: e.target.value }))}
-                        className="h-7 text-xs bg-white"
+                        className="h-9 text-sm bg-white"
                         placeholder="Phone"
                       />
                     </div>
                     <div>
-                      <label className="text-[10px] text-slate-500 font-medium block">Email</label>
+                      <label className="text-xs text-slate-500 font-medium block">Email</label>
                       <Input
                         value={customerDraft.email}
                         onChange={(e) => setCustomerDraft((p) => ({ ...p, email: e.target.value }))}
-                        className="h-7 text-xs bg-white"
+                        className="h-9 text-sm bg-white"
                         placeholder="Email"
                       />
                     </div>
@@ -605,57 +905,63 @@ export function OrderConfirmDialog({
               )}
             </section>
 
-            <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 space-y-1.5">
+            <section
+              className={
+                isPage
+                  ? 'rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2'
+                  : 'rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 space-y-1.5'
+              }
+            >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-slate-700">
                   <MapPin className="h-3.5 w-3.5 text-emerald-700" />
-                  <h3 className="text-xs font-semibold">Shipping Address</h3>
+                  <h3 className="text-sm font-semibold">Shipping Address</h3>
                 </div>
                 {!isEditingCustomer && (
-                  <span className="text-[10px] text-slate-400">Synced with customer</span>
+                  <span className="text-xs text-slate-400">Synced with customer</span>
                 )}
               </div>
 
               {!isEditingCustomer ? (
-                <p className="text-xs text-slate-600 leading-snug line-clamp-3">
+                <p className="text-sm text-slate-600 leading-snug line-clamp-3">
                   {formatAddress(localOrder)}
                 </p>
               ) : (
                 <div className="space-y-1.5 pt-0.5">
                   <div>
-                    <label className="text-[10px] text-slate-500 font-medium block">Address / Street</label>
+                    <label className="text-xs text-slate-500 font-medium block">Address / Street</label>
                     <Input
                       value={customerDraft.address}
                       onChange={(e) => setCustomerDraft((p) => ({ ...p, address: e.target.value }))}
-                      className="h-7 text-xs bg-white"
+                      className="h-9 text-sm bg-white"
                       placeholder="House, Street, Area"
                     />
                   </div>
                   <div className="grid grid-cols-3 gap-1">
                     <div>
-                      <label className="text-[10px] text-slate-500 font-medium block">City</label>
+                      <label className="text-xs text-slate-500 font-medium block">City</label>
                       <Input
                         value={customerDraft.city}
                         onChange={(e) => setCustomerDraft((p) => ({ ...p, city: e.target.value }))}
-                        className="h-7 text-xs bg-white px-1.5"
+                        className="h-9 text-sm bg-white px-1.5"
                         placeholder="City"
                       />
                     </div>
                     <div>
-                      <label className="text-[10px] text-slate-500 font-medium block">State/Zone</label>
+                      <label className="text-xs text-slate-500 font-medium block">State/Zone</label>
                       <Input
                         value={customerDraft.state}
                         onChange={(e) => setCustomerDraft((p) => ({ ...p, state: e.target.value }))}
-                        className="h-7 text-xs bg-white px-1.5"
+                        className="h-9 text-sm bg-white px-1.5"
                         placeholder="Zone"
                       />
                     </div>
                     <div>
-                      <label className="text-[10px] text-slate-500 font-medium block">Zip</label>
+                      <label className="text-xs text-slate-500 font-medium block">Zip</label>
                       <Input
                         value={customerDraft.zipCode}
                         onChange={(e) => setCustomerDraft((p) => ({ ...p, zipCode: e.target.value }))}
-                        className="h-7 text-xs bg-white px-1.5"
+                        className="h-9 text-sm bg-white px-1.5"
                         placeholder="Postal"
                       />
                     </div>
@@ -665,24 +971,54 @@ export function OrderConfirmDialog({
             </section>
           </div>
 
-          <section className="rounded-lg border border-slate-200 overflow-hidden">
-            <div className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 border-b border-slate-200">
-              <Package className="h-3.5 w-3.5 text-emerald-700" />
-              <h3 className="text-xs font-semibold text-slate-800">
-                Items ({localOrder.items.length})
-              </h3>
+          <section
+            className={
+              isPage
+                ? 'rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden'
+                : 'rounded-lg border border-slate-200 overflow-hidden'
+            }
+          >
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 border-b border-slate-200">
+              <div className="flex items-center gap-1.5">
+                <Package className="h-3.5 w-3.5 text-emerald-700" />
+                <h3 className="text-sm font-semibold text-slate-800">
+                  Items ({localOrder.items.length})
+                </h3>
+              </div>
+              {!isAddingProduct && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 px-2 text-xs rounded-md border-emerald-200 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800"
+                  disabled={busy || products.length === 0}
+                  title={
+                    products.length === 0
+                      ? 'No products available to add'
+                      : 'Add another product to this order'
+                  }
+                  onClick={() => {
+                    setAddDraft(EMPTY_ADD_DRAFT)
+                    setIsAddingProduct(true)
+                  }}
+                >
+                  <Plus className="h-3 w-3 mr-0.5" />
+                  Add product
+                </Button>
+              )}
             </div>
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow className="bg-slate-50/80 hover:bg-slate-50/80">
-                    <TableHead className="h-8 min-w-[110px] text-xs">Product</TableHead>
-                    <TableHead className="h-8 min-w-[88px] text-xs">Color</TableHead>
-                    <TableHead className="h-8 w-12 text-xs">Size</TableHead>
-                    <TableHead className="h-8 w-11 text-xs text-right">Qty</TableHead>
-                    <TableHead className="h-8 min-w-[96px] text-xs text-right">Price</TableHead>
-                    <TableHead className="h-8 w-[76px] text-xs text-right">Total</TableHead>
-                    <TableHead className="h-8 w-[118px] text-xs text-right">Actions</TableHead>
+                    <TableHead className="h-10 min-w-[240px] text-sm">Product</TableHead>
+                    <TableHead className="h-10 min-w-[120px] text-sm">Color</TableHead>
+                    <TableHead className="h-10 w-28 text-sm">Size</TableHead>
+                    <TableHead className="h-10 w-20 text-sm text-right">Qty</TableHead>
+                    <TableHead className="h-10 min-w-[110px] text-sm text-right">Price</TableHead>
+                    <TableHead className="h-10 w-[150px] text-sm text-right">Discount</TableHead>
+                    <TableHead className="h-10 w-[96px] text-sm text-right">Total</TableHead>
+                    <TableHead className="h-10 w-[140px] text-sm text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -692,17 +1028,26 @@ export function OrderConfirmDialog({
                     const saved = savedDrafts[item.id] ?? draftFromItem(item)
                     const isDirty = isEditing && !draftsEqual(draft, saved)
                     const parsed = parseOrderItemFields(item)
-                    const product = item.productId
-                      ? productMap.get(item.productId)
+                    // While editing, options follow the drafted product so that
+                    // swapping the product immediately re-lists its own variants.
+                    const activeProductId = isEditing
+                      ? draft.productId
+                      : item.productId ?? ''
+                    const product = activeProductId
+                      ? productMap.get(activeProductId)
                       : undefined
                     const variants = product
                       ? parseGalleryImages(product.galleryImages)
                       : []
                     const colorOptions = variants.map((v) => v.name)
-                    const selectedVariant = variants.find(
-                      (v) => v.name.toLowerCase() === draft.color.trim().toLowerCase(),
-                    )
-                    const sizeOptions = (selectedVariant?.sizes || []).map((s) => s.label)
+                    const sizeOptions = sizeLabelsForColor(variants, draft.color)
+                    // Sizes are defined per colour, so a multi-colour product
+                    // cannot list them until a colour is chosen.
+                    const awaitingColorForSizes =
+                      isEditing &&
+                      sizeOptions.length === 0 &&
+                      productDefinesSizes(variants) &&
+                      !draft.color.trim()
                     const colorInOptions =
                       colorOptions.length > 0 &&
                       colorOptions.some(
@@ -723,11 +1068,19 @@ export function OrderConfirmDialog({
                       (sizeInOptions || !draft.size.trim())
                     const qty = isEditing ? parseIntegerField(draft.quantity) : item.quantity
                     const unitPrice = isEditing ? parseIntegerField(draft.price) : Math.round(item.price)
-                    const lineTotal = qty * unitPrice
+                    // While editing, preview the discount live from the draft.
+                    const draftLineDiscount = isEditing
+                      ? resolveDiscountInput(
+                          parseIntegerField(draft.discount, 0),
+                          draft.discountMode,
+                          qty * unitPrice,
+                        )
+                      : lineDiscount(item)
+                    const lineTotal = Math.max(0, qty * unitPrice - draftLineDiscount)
                     const currentArticle = resolveOrderItemArticleNumber(
                       {
-                        productId: item.productId,
-                        productName: item.productName,
+                        productId: activeProductId || item.productId,
+                        productName: product?.name || item.productName,
                         color: draft.color || parsed.color,
                         size: draft.size || parsed.size,
                       },
@@ -736,20 +1089,55 @@ export function OrderConfirmDialog({
 
                     return (
                       <TableRow key={item.id} className="hover:bg-transparent">
-                        <TableCell className="py-1.5 text-xs font-medium text-slate-900 align-middle">
-                          <div>
-                            <span
-                              className="line-clamp-2"
-                              title={orderItemBaseName(item.productName)}
-                            >
-                              {orderItemBaseName(item.productName)}
-                            </span>
-                            {currentArticle && (
+                        <TableCell className="py-2 text-sm font-medium text-slate-900 align-middle">
+                          {/* flex-col + whitespace-normal: the cell inherits
+                              whitespace-nowrap, which otherwise keeps the inline-flex
+                              combobox and the article badge on one line so the badge
+                              overflows into the Color column. */}
+                          <div className="flex w-full flex-col items-start gap-1 whitespace-normal">
+                            {isEditing && products.length > 0 ? (
+                              <ProductCombobox
+                                products={products}
+                                value={draft.productId}
+                                currencySymbol={currencySymbol}
+                                onChange={(value) => {
+                                  const picked = productMap.get(value)
+                                  // Colour/size belong to the old product, so clear
+                                  // them and re-price from the new product. A
+                                  // single-colour product preselects its colour so
+                                  // its sizes are immediately listed.
+                                  const pickedVariants = picked
+                                    ? parseGalleryImages(picked.galleryImages)
+                                    : []
+                                  updateDraft(item.id, {
+                                    productId: value,
+                                    color: defaultColorForProduct(pickedVariants),
+                                    size: '',
+                                    price:
+                                      picked?.price !== undefined
+                                        ? String(Math.round(picked.price))
+                                        : draft.price,
+                                  })
+                                }}
+                              />
+                            ) : (
                               <span
-                                className="inline-block mt-0.5 font-mono text-[10px] text-slate-500 bg-slate-100 rounded px-1 border border-slate-200"
+                                className="line-clamp-2"
+                                title={orderItemBaseName(item.productName)}
+                              >
+                                {orderItemBaseName(item.productName)}
+                              </span>
+                            )}
+                            {currentArticle ? (
+                              <span
+                                className="w-fit shrink-0 rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-600"
                                 title={`Article Number: ${currentArticle}`}
                               >
                                 Art: {currentArticle}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">
+                                No article no.
                               </span>
                             )}
                           </div>
@@ -763,12 +1151,12 @@ export function OrderConfirmDialog({
                                   updateDraft(item.id, { color: value, size: '' })
                                 }
                               >
-                                <SelectTrigger className="h-7 text-xs min-w-[84px]">
+                                <SelectTrigger className="h-9 text-sm min-w-[84px]">
                                   <SelectValue placeholder="Color" />
                                 </SelectTrigger>
                                 <SelectContent>
                                   {colorOptions.map((name) => (
-                                    <SelectItem key={name} value={name} className="text-xs">
+                                    <SelectItem key={name} value={name} className="text-sm">
                                       {name}
                                     </SelectItem>
                                   ))}
@@ -780,31 +1168,38 @@ export function OrderConfirmDialog({
                                 onChange={(e) =>
                                   updateDraft(item.id, { color: e.target.value })
                                 }
-                                className="h-7 text-xs min-w-[84px]"
+                                className="h-9 text-sm min-w-[84px]"
                                 placeholder="Color"
                               />
                             )
                           ) : (
-                            <span className="text-xs text-slate-600">
+                            <span className="text-sm text-slate-600">
                               {parsed.color || '—'}
                             </span>
                           )}
                         </TableCell>
-                        <TableCell className="py-1.5 align-middle w-12">
+                        <TableCell className="py-2 align-middle w-28">
                           {isEditing ? (
-                            sizeOptions.length > 0 && useSizeSelect ? (
+                            awaitingColorForSizes ? (
+                              <span
+                                className="text-xs text-slate-400"
+                                title="This product defines sizes per colour — pick a colour first"
+                              >
+                                Pick colour
+                              </span>
+                            ) : sizeOptions.length > 0 && useSizeSelect ? (
                               <Select
                                 value={draft.size || undefined}
                                 onValueChange={(value) =>
                                   updateDraft(item.id, { size: value })
                                 }
                               >
-                                <SelectTrigger className="h-7 w-12 px-1.5 text-xs">
-                                  <SelectValue placeholder="Sz" />
+                                <SelectTrigger className="h-9 w-24 px-2.5 text-sm">
+                                  <SelectValue placeholder="Size" />
                                 </SelectTrigger>
                                 <SelectContent>
                                   {sizeOptions.map((label) => (
-                                    <SelectItem key={label} value={label} className="text-xs">
+                                    <SelectItem key={label} value={label} className="text-sm">
                                       {label}
                                     </SelectItem>
                                   ))}
@@ -816,15 +1211,15 @@ export function OrderConfirmDialog({
                                 onChange={(e) =>
                                   updateDraft(item.id, { size: e.target.value })
                                 }
-                                className="h-7 w-12 min-w-12 px-1.5 text-xs"
-                                placeholder="Sz"
+                                className="h-9 w-24 min-w-24 px-2.5 text-sm"
+                                placeholder="Size"
                               />
                             )
                           ) : (
-                            <span className="text-xs text-slate-600">{parsed.size || '—'}</span>
+                            <span className="text-sm text-slate-600">{parsed.size || '—'}</span>
                           )}
                         </TableCell>
-                        <TableCell className="py-1.5 align-middle text-right w-11">
+                        <TableCell className="py-2 align-middle text-right w-20">
                           {isEditing ? (
                             <div className="flex justify-end">
                               <Input
@@ -839,11 +1234,11 @@ export function OrderConfirmDialog({
                                 }
                                 onFocus={focusNumericInputEnd}
                                 onClick={focusNumericInputEnd}
-                                className="h-7 w-11 min-w-11 px-1.5 text-right text-end tabular-nums"
+                                className="h-9 w-16 min-w-16 px-2 text-sm text-right text-end tabular-nums"
                               />
                             </div>
                           ) : (
-                            <span className="text-xs text-slate-700 tabular-nums">
+                            <span className="text-sm text-slate-700 tabular-nums">
                               {item.quantity}
                             </span>
                           )}
@@ -863,16 +1258,61 @@ export function OrderConfirmDialog({
                                 }
                                 onFocus={focusNumericInputEnd}
                                 onClick={focusNumericInputEnd}
-                                className="h-7 w-full min-w-[96px] max-w-[140px] px-2 text-right text-end tabular-nums"
+                                className="h-9 w-full min-w-[96px] max-w-[140px] px-2 text-right text-end tabular-nums"
                               />
                             </div>
                           ) : (
-                            <span className="text-xs text-slate-600 tabular-nums">
+                            <span className="text-sm text-slate-600 tabular-nums">
                               {formatMoney(Math.round(item.price), currencySymbol)}
                             </span>
                           )}
                         </TableCell>
-                        <TableCell className="py-1.5 text-xs font-semibold text-slate-900 text-right tabular-nums align-middle">
+                        <TableCell className="py-2 align-middle text-right w-[150px]">
+                          {isEditing ? (
+                            <div className="flex items-center justify-end gap-1">
+                              <Input
+                                type="text"
+                                inputMode="numeric"
+                                pattern="[0-9]*"
+                                value={draft.discount}
+                                onChange={(e) =>
+                                  updateDraft(item.id, {
+                                    discount: sanitizeIntegerInput(e.target.value),
+                                  })
+                                }
+                                onFocus={focusNumericInputEnd}
+                                onClick={focusNumericInputEnd}
+                                placeholder="0"
+                                className="h-9 w-full min-w-[60px] px-2 text-right text-end tabular-nums"
+                              />
+                              <div className="flex shrink-0 overflow-hidden rounded-md border border-slate-200">
+                                {(['amount', 'percent'] as const).map((mode) => (
+                                  <button
+                                    key={mode}
+                                    type="button"
+                                    onClick={() =>
+                                      updateDraft(item.id, { discountMode: mode })
+                                    }
+                                    className={`h-9 px-1.5 text-xs font-semibold transition ${
+                                      draft.discountMode === mode
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    {mode === 'amount' ? currencySymbol : '%'}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          ) : lineDiscount(item) > 0 ? (
+                            <span className="text-sm font-medium text-emerald-700 tabular-nums">
+                              −{formatMoney(lineDiscount(item), currencySymbol)}
+                            </span>
+                          ) : (
+                            <span className="text-sm text-slate-400">—</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="py-2 text-sm font-semibold text-slate-900 text-right tabular-nums align-middle">
                           {formatMoney(lineTotal, currencySymbol)}
                         </TableCell>
                         <TableCell className="py-1.5 text-right align-middle">
@@ -882,7 +1322,7 @@ export function OrderConfirmDialog({
                                 type="button"
                                 size="sm"
                                 variant="outline"
-                                className="h-7 px-1.5 text-[10px] rounded-md"
+                                className="h-9 px-1.5 text-xs rounded-md"
                                 disabled={savingItemId === item.id || confirming}
                                 onClick={() => cancelEditRow(item.id)}
                                 title="Cancel edit"
@@ -893,7 +1333,7 @@ export function OrderConfirmDialog({
                                 type="button"
                                 size="sm"
                                 variant={isDirty ? 'default' : 'outline'}
-                                className={`h-7 px-2 text-[10px] rounded-md ${
+                                className={`h-9 px-2 text-xs rounded-md ${
                                   isDirty
                                     ? 'bg-slate-900 hover:bg-slate-800 text-white'
                                     : ''
@@ -917,8 +1357,8 @@ export function OrderConfirmDialog({
                                 type="button"
                                 size="sm"
                                 variant="outline"
-                                className="h-7 px-2 text-[10px] rounded-md"
-                                disabled={confirming || savingItemId !== null || deletingItemId !== null}
+                                className="h-9 px-2 text-xs rounded-md"
+                                disabled={busy}
                                 onClick={() => startEditRow(item.id)}
                               >
                                 <Pencil className="h-3 w-3 mr-0.5" />
@@ -928,8 +1368,8 @@ export function OrderConfirmDialog({
                                 type="button"
                                 size="sm"
                                 variant="outline"
-                                className="h-7 px-1.5 text-[10px] rounded-md text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
-                                disabled={confirming || savingItemId !== null || deletingItemId === item.id}
+                                className="h-9 px-1.5 text-xs rounded-md text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
+                                disabled={busy}
                                 onClick={() => void handleDeleteItem(item.id)}
                                 title="Remove product from order"
                               >
@@ -948,15 +1388,263 @@ export function OrderConfirmDialog({
                 </TableBody>
               </Table>
             </div>
+            {isAddingProduct && (
+              <div className="border-t border-emerald-100 bg-emerald-50/40 px-3 py-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-emerald-900">
+                    Add a product to this order
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Stock is deducted when you add.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-end">
+                  <div className="col-span-2 sm:col-span-4">
+                    <label className="text-xs text-slate-500 font-medium block">
+                      Product
+                    </label>
+                    <div className="mt-0.5">
+                      <ProductCombobox
+                        products={products}
+                        value={addDraft.productId}
+                        currencySymbol={currencySymbol}
+                        onChange={(value) => {
+                          const picked = productMap.get(value)
+                          // Reset variant choices; they belong to the previous
+                          // product. Preselect the colour when there is only one
+                          // so its sizes list right away.
+                          const pickedVariants = picked
+                            ? parseGalleryImages(picked.galleryImages)
+                            : []
+                          setAddDraft((p) => ({
+                            ...p,
+                            productId: value,
+                            color: defaultColorForProduct(pickedVariants),
+                            size: '',
+                            price:
+                              picked?.price !== undefined
+                                ? String(Math.round(picked.price))
+                                : p.price,
+                          }))
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="text-xs text-slate-500 font-medium block">
+                      Color
+                    </label>
+                    {addColorOptions.length > 0 ? (
+                      <Select
+                        value={addDraft.color || undefined}
+                        onValueChange={(value) =>
+                          setAddDraft((p) => ({ ...p, color: value, size: '' }))
+                        }
+                      >
+                        <SelectTrigger className="h-9 text-sm bg-white mt-0.5">
+                          <SelectValue placeholder="Color" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {addColorOptions.map((name) => (
+                            <SelectItem key={name} value={name} className="text-sm">
+                              {name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input
+                        value={addDraft.color}
+                        onChange={(e) =>
+                          setAddDraft((p) => ({ ...p, color: e.target.value }))
+                        }
+                        className="h-9 text-sm bg-white mt-0.5"
+                        placeholder="Color"
+                      />
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="text-xs text-slate-500 font-medium block">
+                      Size
+                    </label>
+                    {addAwaitingColorForSizes ? (
+                      <div className="mt-0.5 flex h-9 items-center rounded-md border border-dashed border-slate-300 bg-white px-2 text-xs text-slate-400">
+                        Pick a colour first
+                      </div>
+                    ) : addSizeOptions.length > 0 ? (
+                      <Select
+                        value={addDraft.size || undefined}
+                        onValueChange={(value) =>
+                          setAddDraft((p) => ({ ...p, size: value }))
+                        }
+                      >
+                        <SelectTrigger className="h-9 text-sm bg-white mt-0.5">
+                          <SelectValue placeholder="Size" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {addSizeOptions.map((label) => (
+                            <SelectItem key={label} value={label} className="text-sm">
+                              {label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input
+                        value={addDraft.size}
+                        onChange={(e) =>
+                          setAddDraft((p) => ({ ...p, size: e.target.value }))
+                        }
+                        className="h-9 text-sm bg-white mt-0.5"
+                        placeholder="Size"
+                      />
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-1">
+                    <label className="text-xs text-slate-500 font-medium block">
+                      Qty
+                    </label>
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={addDraft.quantity}
+                      onChange={(e) =>
+                        setAddDraft((p) => ({
+                          ...p,
+                          quantity: sanitizeIntegerInput(e.target.value),
+                        }))
+                      }
+                      onFocus={focusNumericInputEnd}
+                      onClick={focusNumericInputEnd}
+                      className="h-9 text-sm bg-white mt-0.5 px-1.5 text-right text-end tabular-nums"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="text-xs text-slate-500 font-medium block">
+                      Price ({currencySymbol})
+                    </label>
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={addDraft.price}
+                      onChange={(e) =>
+                        setAddDraft((p) => ({
+                          ...p,
+                          price: sanitizeIntegerInput(e.target.value),
+                        }))
+                      }
+                      onFocus={focusNumericInputEnd}
+                      onClick={focusNumericInputEnd}
+                      className="h-9 text-sm bg-white mt-0.5 px-2 text-right text-end tabular-nums"
+                      placeholder="Product price"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="text-xs text-emerald-700 font-medium block">
+                      Discount
+                    </label>
+                    <div className="mt-0.5 flex items-center gap-1">
+                      <Input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={addDraft.discount}
+                        onChange={(e) =>
+                          setAddDraft((p) => ({
+                            ...p,
+                            discount: sanitizeIntegerInput(e.target.value),
+                          }))
+                        }
+                        onFocus={focusNumericInputEnd}
+                        onClick={focusNumericInputEnd}
+                        placeholder="0"
+                        className="h-9 bg-white px-2 text-right text-end text-sm tabular-nums"
+                      />
+                      <div className="flex shrink-0 overflow-hidden rounded-md border border-slate-200">
+                        {(['amount', 'percent'] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() =>
+                              setAddDraft((p) => ({ ...p, discountMode: mode }))
+                            }
+                            className={`h-9 px-1.5 text-xs font-semibold transition ${
+                              addDraft.discountMode === mode
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-white text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            {mode === 'amount' ? currencySymbol : '%'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-slate-600">
+                    Line total:{' '}
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      {formatMoney(Math.max(0, addLineTotal), currencySymbol)}
+                    </span>
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-9 px-2 text-xs rounded-md"
+                      disabled={addingProduct}
+                      onClick={() => {
+                        setIsAddingProduct(false)
+                        setAddDraft(EMPTY_ADD_DRAFT)
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-9 px-2.5 text-xs rounded-md bg-emerald-700 hover:bg-emerald-800 text-white"
+                      disabled={addingProduct || !addDraft.productId}
+                      onClick={() => void handleAddProduct()}
+                    >
+                      {addingProduct ? (
+                        <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                      ) : (
+                        <Plus className="h-3 w-3 mr-0.5" />
+                      )}
+                      Add to order
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {anyRowEditing && hasUnsavedChanges ? (
-              <p className="text-[11px] text-amber-700 bg-amber-50 px-3 py-1.5 border-t border-amber-100">
+              <p className="text-xs text-amber-700 bg-amber-50 px-3 py-1.5 border-t border-amber-100">
                 Save each edited product before confirming the order.
               </p>
             ) : null}
           </section>
 
-          <div className="grid sm:grid-cols-2 gap-2">
-            <section className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1 text-xs">
+          <div className={isPage ? 'grid gap-4 lg:grid-cols-2' : 'grid sm:grid-cols-2 gap-2'}>
+            <section
+              className={
+                isPage
+                  ? 'rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-1.5 text-sm'
+                  : 'rounded-lg border border-slate-200 bg-white p-2.5 space-y-1 text-sm'
+              }
+            >
               <div className="flex items-center gap-1.5 text-slate-700">
                 <CreditCard className="h-3.5 w-3.5 text-emerald-700" />
                 <h3 className="font-semibold">Payment</h3>
@@ -983,7 +1671,13 @@ export function OrderConfirmDialog({
               ) : null}
             </section>
 
-            <section className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5 text-xs">
+            <section
+              className={
+                isPage
+                  ? 'rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2 text-sm'
+                  : 'rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5 text-sm'
+              }
+            >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-slate-700">
                   <Calendar className="h-3.5 w-3.5 text-emerald-700" />
@@ -994,7 +1688,7 @@ export function OrderConfirmDialog({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-6 px-1.5 text-[11px] text-slate-600 hover:text-slate-900"
+                    className="h-8 px-1.5 text-xs text-slate-600 hover:text-slate-900"
                     onClick={() => {
                       setShippingDraft(String(shipping))
                       setDiscountDraft('0')
@@ -1010,7 +1704,7 @@ export function OrderConfirmDialog({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-6 px-1.5 text-[11px] text-slate-500 hover:text-slate-700"
+                      className="h-8 px-1.5 text-xs text-slate-500 hover:text-slate-700"
                       disabled={savingFinancials}
                       onClick={() => setIsEditingFinancials(false)}
                     >
@@ -1019,7 +1713,7 @@ export function OrderConfirmDialog({
                     <Button
                       type="button"
                       size="sm"
-                      className="h-6 px-2 text-[11px] bg-slate-900 hover:bg-slate-800 text-white"
+                      className="h-8 px-2 text-xs bg-slate-900 hover:bg-slate-800 text-white"
                       disabled={savingFinancials}
                       onClick={() => void handleSaveFinancials()}
                     >
@@ -1041,6 +1735,23 @@ export function OrderConfirmDialog({
                 </span>
               </div>
 
+              {itemsDiscount > 0 && (
+                <div className="flex justify-between items-center">
+                  <span className="text-emerald-700">Product discount</span>
+                  <span className="tabular-nums font-medium text-emerald-700">
+                    −{formatMoney(itemsDiscount, currencySymbol)}
+                  </span>
+                </div>
+              )}
+              {!isEditingFinancials && orderDiscount > 0 && (
+                <div className="flex justify-between items-center">
+                  <span className="text-emerald-700">Order discount</span>
+                  <span className="tabular-nums font-medium text-emerald-700">
+                    −{formatMoney(orderDiscount, currencySymbol)}
+                  </span>
+                </div>
+              )}
+
               {!isEditingFinancials ? (
                 <>
                   <div className="flex justify-between items-center">
@@ -1061,7 +1772,7 @@ export function OrderConfirmDialog({
                 <div className="space-y-1.5 pt-1 border-t border-slate-100">
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="text-[10px] text-slate-500 font-medium flex items-center gap-1">
+                      <label className="text-xs text-slate-500 font-medium flex items-center gap-1">
                         <Truck className="h-3 w-3 text-slate-400" />
                         Shipping ({currencySymbol})
                       </label>
@@ -1070,35 +1781,73 @@ export function OrderConfirmDialog({
                         min={0}
                         value={shippingDraft}
                         onChange={(e) => setShippingDraft(e.target.value)}
-                        className="h-7 text-xs bg-white mt-0.5"
+                        className="h-9 text-sm bg-white mt-0.5"
                         placeholder="0"
                       />
                     </div>
                     <div>
-                      <label className="text-[10px] text-emerald-700 font-medium flex items-center gap-1">
+                      <label className="text-xs text-emerald-700 font-medium flex items-center gap-1">
                         <Tag className="h-3 w-3 text-emerald-600" />
-                        Special Discount ({currencySymbol})
+                        Order discount
                       </label>
-                      <Input
-                        type="number"
-                        min={0}
-                        value={discountDraft}
-                        onChange={(e) => setDiscountDraft(e.target.value)}
-                        className="h-7 text-xs bg-emerald-50/50 border-emerald-200 text-emerald-900 font-medium mt-0.5"
-                        placeholder="0"
-                      />
+                      <div className="mt-0.5 flex items-center gap-1">
+                        <Input
+                          type="number"
+                          min={0}
+                          max={discountMode === 'percent' ? 100 : undefined}
+                          value={discountDraft}
+                          onChange={(e) => setDiscountDraft(e.target.value)}
+                          className="h-9 text-sm bg-emerald-50/50 border-emerald-200 text-emerald-900 font-medium"
+                          placeholder="0"
+                        />
+                        <div className="flex shrink-0 overflow-hidden rounded-md border border-emerald-200">
+                          {(['amount', 'percent'] as const).map((mode) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => setDiscountMode(mode)}
+                              className={`h-9 px-2 text-xs font-semibold transition ${
+                                discountMode === mode
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-white text-emerald-700 hover:bg-emerald-50'
+                              }`}
+                            >
+                              {mode === 'amount' ? currencySymbol : '%'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {discountMode === 'percent' && (
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          ={' '}
+                          {formatMoney(
+                            resolveDiscountInput(
+                              Math.max(0, parseIntegerField(discountDraft, 0)),
+                              'percent',
+                              Math.max(0, subtotal - itemsDiscount),
+                            ),
+                            currencySymbol,
+                          )}{' '}
+                          off
+                        </p>
+                      )}
                     </div>
                   </div>
 
-                  <div className="rounded-md bg-slate-50 p-2 border border-slate-100 flex justify-between items-center text-xs font-semibold">
+                  <div className="rounded-md bg-slate-50 p-2 border border-slate-100 flex justify-between items-center text-sm font-semibold">
                     <span className="text-slate-700">Projected Total:</span>
                     <span className="text-emerald-700 text-sm tabular-nums">
                       {formatMoney(
                         Math.max(
                           0,
-                          subtotal +
-                            Math.max(0, parseIntegerField(shippingDraft, 0)) -
-                            Math.max(0, parseIntegerField(discountDraft, 0))
+                          subtotal -
+                            itemsDiscount -
+                            resolveDiscountInput(
+                              Math.max(0, parseIntegerField(discountDraft, 0)),
+                              discountMode,
+                              Math.max(0, subtotal - itemsDiscount),
+                            ) +
+                            Math.max(0, parseIntegerField(shippingDraft, 0))
                         ),
                         currencySymbol
                       )}
@@ -1107,29 +1856,42 @@ export function OrderConfirmDialog({
                 </div>
               )}
 
-              <p className="text-[10px] text-slate-400 pt-0.5">Placed {orderDate}</p>
+              <p className="text-xs text-slate-400 pt-0.5">Placed {orderDate}</p>
             </section>
           </div>
         </div>
 
-        <DialogFooter className="px-5 py-3 border-t border-slate-200 bg-slate-50/80 sm:justify-between shrink-0">
+        <DialogFooter
+          className={
+            isPage
+              ? 'sticky bottom-0 z-10 mt-4 rounded-2xl border border-slate-200 bg-white/90 px-4 py-3 shadow-lg backdrop-blur sm:justify-between'
+              : 'px-5 py-3 border-t border-slate-200 bg-slate-50/80 sm:justify-between shrink-0'
+          }
+        >
           <div className="flex items-center gap-2">
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="rounded-lg h-8"
-              disabled={confirming || savingItemId !== null || deletingItemId !== null || cancellingOrder}
+              disabled={busy}
               onClick={() => onOpenChange(false)}
             >
-              Close
+              {isPage ? (
+                <>
+                  <ArrowLeft className="h-3.5 w-3.5 mr-1.5" />
+                  Back to orders
+                </>
+              ) : (
+                'Close'
+              )}
             </Button>
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="rounded-lg h-8 text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
-              disabled={confirming || savingItemId !== null || deletingItemId !== null || cancellingOrder}
+              disabled={busy}
               onClick={() => void handleCancelOrderClick()}
             >
               {cancellingOrder ? (
@@ -1143,8 +1905,14 @@ export function OrderConfirmDialog({
           <Button
             type="button"
             size="sm"
-            className="rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white min-w-[140px] h-8"
-            disabled={confirming || hasUnsavedChanges || savingItemId !== null || deletingItemId !== null || cancellingOrder}
+            className={`rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white ${
+              isPage
+                ? 'h-10 min-w-[190px] px-6 text-sm shadow-sm shadow-emerald-700/20'
+                : 'h-8 min-w-[140px]'
+            }`}
+            // Confirming while the add form is open would silently drop the line
+            // the admin is part-way through entering.
+            disabled={busy || hasUnsavedChanges || isAddingProduct}
             onClick={onConfirm}
           >
             {confirming ? (
@@ -1160,6 +1928,17 @@ export function OrderConfirmDialog({
             )}
           </Button>
         </DialogFooter>
+    </>
+  )
+
+  if (isPage) {
+    return <div className="mx-auto w-full max-w-6xl pb-24">{content}</div>
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-3xl gap-0 p-0 overflow-hidden border-slate-200 max-h-[90vh] flex flex-col">
+        {content}
       </DialogContent>
     </Dialog>
   )

@@ -6,11 +6,12 @@ import { ArrowLeft, Download, Printer } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   invoicePaymentNote,
-  orderLineSubtotal,
   paymentBalance,
   paymentMethodLabel,
   paymentStatusLabel,
 } from '@/lib/payment'
+import { lineDiscount, lineNet, orderTotals } from '@/lib/order-money'
+import { orderStatusLabel } from '@/lib/order-status'
 
 export interface InvoiceOrderItem {
   id: string
@@ -18,6 +19,8 @@ export interface InvoiceOrderItem {
   productName: string
   quantity: number
   price: number
+  /** Discount for this whole line (not per unit). */
+  discount?: number | null
 }
 
 export interface InvoiceOrder {
@@ -30,6 +33,8 @@ export interface InvoiceOrder {
   state?: string
   zipCode?: string
   totalAmount: number
+  /** Order-level discount, on top of any per-item discounts. */
+  discount?: number | null
   status: string
   paymentMethod?: string
   paymentStatus?: string
@@ -83,16 +88,28 @@ function escapeHtml(value: string) {
 }
 
 function getInvoiceTotals(order: InvoiceOrder) {
-  const subtotal = orderLineSubtotal(order.items)
-  const shipping = Math.max(
-    0,
-    Math.round((order.totalAmount - subtotal) * 100) / 100
-  )
+  const {
+    subtotal,
+    itemsDiscount,
+    orderDiscount,
+    totalDiscount,
+    shipping,
+    goodsWaived,
+  } = orderTotals(order)
   const { amountPaid, amountDue } = paymentBalance({
     totalAmount: order.totalAmount,
     paymentStatus: order.paymentStatus,
   })
-  return { subtotal, shipping, amountPaid, amountDue }
+  return {
+    subtotal,
+    itemsDiscount,
+    orderDiscount,
+    totalDiscount,
+    shipping,
+    goodsWaived,
+    amountPaid,
+    amountDue,
+  }
 }
 
 function buildInvoiceHtml(
@@ -107,7 +124,15 @@ function buildInvoiceHtml(
   })
   const logo = absoluteUrl(logoUrl)
   const address = escapeHtml(formatAddress(order)).replace(/\n/g, '<br/>')
-  const { subtotal, shipping, amountPaid, amountDue } = getInvoiceTotals(order)
+  const {
+    subtotal,
+    itemsDiscount,
+    orderDiscount,
+    shipping,
+    goodsWaived,
+    amountPaid,
+    amountDue,
+  } = getInvoiceTotals(order)
   const method = paymentMethodLabel(order.paymentMethod)
   const payStatus =
     amountDue > 0 && order.paymentStatus !== 'paid'
@@ -120,21 +145,25 @@ function buildInvoiceHtml(
     currencySymbol,
   })
   const fulfillment =
-    order.status.charAt(0).toUpperCase() + order.status.slice(1)
+    orderStatusLabel(order.status)
 
   const rows = order.items
-    .map(
-      (item, index) => `
+    .map((item, index) => {
+      const disc = lineDiscount(item)
+      return `
       <tr>
         <td class="idx">${String(index + 1).padStart(2, '0')}</td>
         <td class="item">${escapeHtml(item.productName)}</td>
         <td class="num">${item.quantity}</td>
         <td class="num">${escapeHtml(formatMoney(item.price, currencySymbol))}</td>
+        <td class="num">${
+          disc > 0 ? `−${escapeHtml(formatMoney(disc, currencySymbol))}` : '—'
+        }</td>
         <td class="num amount">${escapeHtml(
-          formatMoney(item.price * item.quantity, currencySymbol)
+          formatMoney(lineNet(item), currencySymbol)
         )}</td>
       </tr>`
-    )
+    })
     .join('')
 
   return `<!DOCTYPE html>
@@ -231,6 +260,7 @@ function buildInvoiceHtml(
     }
     .sum-row.due { color: #c2410c; font-weight: 700; }
     .sum-row.paid { color: #047857; font-weight: 600; }
+    .sum-row.discount { color: #047857; }
     .sum-row.method { color: #0f172a; }
     .cod-note {
       margin-top: 16px; padding: 10px 12px;
@@ -305,6 +335,7 @@ function buildInvoiceHtml(
           <th>Description</th>
           <th class="num">Qty</th>
           <th class="num">Unit</th>
+          <th class="num">Discount</th>
           <th class="num">Amount</th>
         </tr>
       </thead>
@@ -316,6 +347,30 @@ function buildInvoiceHtml(
         <span>Subtotal</span>
         <span>${escapeHtml(formatMoney(subtotal, currencySymbol))}</span>
       </div>
+      ${
+        itemsDiscount > 0
+          ? `<div class="sum-row discount">
+        <span>Product discount</span>
+        <span>−${escapeHtml(formatMoney(itemsDiscount, currencySymbol))}</span>
+      </div>`
+          : ''
+      }
+      ${
+        orderDiscount > 0
+          ? `<div class="sum-row discount">
+        <span>Order discount</span>
+        <span>−${escapeHtml(formatMoney(orderDiscount, currencySymbol))}</span>
+      </div>`
+          : ''
+      }
+      ${
+        goodsWaived > 0
+          ? `<div class="sum-row discount">
+        <span>Goods returned — not charged</span>
+        <span>−${escapeHtml(formatMoney(goodsWaived, currencySymbol))}</span>
+      </div>`
+          : ''
+      }
       <div class="sum-row">
         <span>Shipping</span>
         <span>${
@@ -629,6 +684,9 @@ export function OrderInvoiceDialog({
                       <th className="text-right py-2 px-2 text-[10px] uppercase tracking-[0.22em] text-slate-500 font-semibold">
                         Unit
                       </th>
+                      <th className="text-right py-2 px-2 text-[10px] uppercase tracking-[0.22em] text-slate-500 font-semibold">
+                        Discount
+                      </th>
                       <th className="text-right py-2 pl-2 text-[10px] uppercase tracking-[0.22em] text-slate-500 font-semibold">
                         Amount
                       </th>
@@ -649,8 +707,13 @@ export function OrderInvoiceDialog({
                         <td className="py-2.5 px-2 text-right text-sm tabular-nums">
                           {formatMoney(item.price, currencySymbol)}
                         </td>
+                        <td className="py-2.5 px-2 text-right text-sm tabular-nums text-emerald-700">
+                          {lineDiscount(item) > 0
+                            ? `−${formatMoney(lineDiscount(item), currencySymbol)}`
+                            : '—'}
+                        </td>
                         <td className="py-2.5 pl-2 text-right text-sm font-semibold tabular-nums">
-                          {formatMoney(item.price * item.quantity, currencySymbol)}
+                          {formatMoney(lineNet(item), currencySymbol)}
                         </td>
                       </tr>
                     ))}
@@ -665,6 +728,30 @@ export function OrderInvoiceDialog({
                     {formatMoney(subtotal, currencySymbol)}
                   </span>
                 </div>
+                {totals.itemsDiscount > 0 && (
+                  <div className="flex justify-between items-baseline text-sm text-emerald-700 py-1.5 border-b border-slate-100">
+                    <span>Product discount</span>
+                    <span className="tabular-nums font-medium">
+                      −{formatMoney(totals.itemsDiscount, currencySymbol)}
+                    </span>
+                  </div>
+                )}
+                {totals.orderDiscount > 0 && (
+                  <div className="flex justify-between items-baseline text-sm text-emerald-700 py-1.5 border-b border-slate-100">
+                    <span>Order discount</span>
+                    <span className="tabular-nums font-medium">
+                      −{formatMoney(totals.orderDiscount, currencySymbol)}
+                    </span>
+                  </div>
+                )}
+                {totals.goodsWaived > 0 && (
+                  <div className="flex justify-between items-baseline text-sm text-emerald-700 py-1.5 border-b border-slate-100">
+                    <span>Goods returned — not charged</span>
+                    <span className="tabular-nums font-medium">
+                      −{formatMoney(totals.goodsWaived, currencySymbol)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between items-baseline text-sm text-slate-600 py-1.5 border-b border-slate-100">
                   <span>Shipping</span>
                   <span className="tabular-nums font-medium text-slate-900">

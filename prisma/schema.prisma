@@ -67,7 +67,7 @@ model SubCategory {
 model Product {
   id             String      @id @default(cuid())
   name           String
-  /** Public URL segment — usually from featured image filename */
+  /** Public URL segment — derived from the product name */
   slug           String?     @unique
   description    String      @db.Text
   price          Float
@@ -96,10 +96,27 @@ model Product {
   createdAt      DateTime    @default(now())
   updatedAt      DateTime    @updatedAt
   orderItems     OrderItem[]
+  slugHistory    ProductSlugHistory[]
 
   @@index([category])
   @@index([isNewArrival])
   @@index([isPrimeDrop])
+}
+
+/**
+ * Slugs a product used to live at. Renaming a product changes its URL, so the
+ * old segment is kept here and 301-redirected to the current one rather than
+ * 404ing links that are already shared or indexed.
+ */
+model ProductSlugHistory {
+  id        String   @id @default(cuid())
+  /** The retired URL segment — unique across all products so lookups are safe. */
+  slug      String   @unique
+  productId String
+  createdAt DateTime @default(now())
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
 }
 
 model Order {
@@ -113,7 +130,17 @@ model Order {
   state           String
   zipCode         String
   totalAmount     Float
-  /** Order fulfillment: pending | processing | shipped | delivered | cancelled | returning | exchanging | returned | exchanged */
+  /**
+   * Order-level discount in currency units, applied on top of any per-item
+   * discounts. Shipping stays derivable as
+   * totalAmount - subtotal + itemDiscounts + discount (see lib/order-money).
+   */
+  discount        Float       @default(0)
+  /**
+   * Order fulfillment:
+   * sms_pending (awaiting OTP — NOT a real order yet) | pending | processing |
+   * shipped | delivered | cancelled | returning | exchanging | returned | exchanged
+   */
   status          String      @default("pending")
   /** Payment channel: cod | sslcommerz */
   paymentMethod   String      @default("cod")
@@ -127,7 +154,26 @@ model Order {
   paidAt          DateTime?
   /** JSON snapshot of gateway validation / IPN payload (sanitized summary) */
   paymentMeta     String?     @db.Text
-  items           OrderItem[]
+  /**
+   * Was a code actually demanded when this order was placed? Historical orders
+   * (placed before the feature existed) stay false, so the admin table can tell
+   * "customer skipped verification" apart from "verification wasn't on yet".
+   */
+  smsVerificationRequired Boolean @default(false)
+  /** SMS OTP checkout verification (see src/lib/sms.ts) */
+  smsVerified      Boolean   @default(false)
+  smsVerifiedAt    DateTime?
+  /** Phone number that actually passed verification (normalized 8801…) */
+  smsVerifiedPhone String?
+  smsOtpHash       String?
+  smsOtpExpiresAt  DateTime?
+  smsOtpAttempts   Int       @default(0)
+  /** Send throttle — cooldown + hourly cap are enforced against these */
+  smsOtpLastSentAt DateTime?
+  smsOtpSendCount  Int       @default(0)
+  /** expired | wrong_code | abandoned | gateway_error | blocked */
+  smsFailReason    String?
+  items            OrderItem[]
   returns         OrderReturn[]
   user            User?       @relation(fields: [userId], references: [id])
   createdAt       DateTime    @default(now())
@@ -136,6 +182,7 @@ model Order {
   @@index([paymentStatus])
   @@index([paymentMethod])
   @@index([transactionId])
+  @@index([smsVerified])
 }
 
 model OrderItem {
@@ -146,6 +193,8 @@ model OrderItem {
   productName String
   quantity    Int
   price       Float
+  /** Discount for this whole line (not per unit), in currency units. */
+  discount    Float    @default(0)
   order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product     Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
 }
@@ -166,6 +215,8 @@ model OrderReturn {
   refundAmount Float             @default(0)
   /** Whether returned units were added back to inventory */
   restocked    Boolean           @default(true)
+  /** Order total before this record was confirmed, so a reopen can restore it. */
+  previousTotalAmount Float?
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
   order        Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
@@ -191,6 +242,16 @@ model OrderReturnItem {
   exchangeProductName  String?
   exchangeColor        String?
   exchangeSize         String?
+  /** Exchange only — replacement product when swapping to a different product */
+  exchangeProductId    String?
+  /**
+   * Set on confirm: the order line that ended up carrying the replacement.
+   * exchangeSplit records whether that line was newly created (partial-qty
+   * exchange) or the original line mutated in place. Reopening an exchange
+   * needs both to undo the confirm exactly.
+   */
+  exchangeOrderItemId  String?
+  exchangeSplit        Boolean     @default(false)
   returnRecord         OrderReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
 
   @@index([returnId])

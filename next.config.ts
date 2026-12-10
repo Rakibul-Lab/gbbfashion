@@ -20,11 +20,11 @@ const nextConfig: NextConfig = {
   ],
   experimental: {
     optimizePackageImports: ['lucide-react', 'framer-motion', 'recharts'],
-    // Allow large hero video uploads (no practical app-imposed video cap)
-    serverActions: {
-      bodySizeLimit: '2gb',
-    },
-    proxyClientMaxBodySize: '2gb',
+    // Turbopack's persistent dev cache memory-maps large .sst files under
+    // .next/dev/cache. On Windows it grows past ~1 GB in a single session and
+    // exhausts system resources ("os error 1450"), which freezes the machine.
+    // Build caching is unaffected; only the dev cache is disabled.
+    turbopackFileSystemCacheForDev: false,
   },
   async headers() {
     return [

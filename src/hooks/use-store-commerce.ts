@@ -8,12 +8,14 @@ import {
   DEFAULT_INSTAGRAM_URL,
   DEFAULT_TIKTOK_URL,
   DEFAULT_DEVELOPER_CREDIT,
+  DEFAULT_WHATSAPP_ENABLED,
   DEFAULT_WHATSAPP_ICON_ID,
   DEFAULT_WHATSAPP_ICON_URL,
   DEFAULT_WHATSAPP_NUMBER,
   normalizeDeveloperCredit,
   normalizeMoneyAmount,
   normalizeSocialUrl,
+  normalizeWhatsAppEnabled,
   normalizeWhatsAppIconId,
   normalizeWhatsAppIconUrl,
   normalizeWhatsAppNumber,
@@ -23,6 +25,7 @@ import {
 export const STORE_SETTINGS_UPDATED_EVENT = 'site-store-settings-updated'
 
 export type StoreCommerceSettings = {
+  whatsappEnabled: boolean
   whatsappNumber: string
   whatsappIconId: WhatsAppIconId
   whatsappIconUrl: string
@@ -41,6 +44,7 @@ export function broadcastStoreSettings(detail: Partial<StoreCommerceSettings>) {
 }
 
 const defaults: StoreCommerceSettings = {
+  whatsappEnabled: DEFAULT_WHATSAPP_ENABLED,
   whatsappNumber: DEFAULT_WHATSAPP_NUMBER,
   whatsappIconId: DEFAULT_WHATSAPP_ICON_ID,
   whatsappIconUrl: DEFAULT_WHATSAPP_ICON_URL,
@@ -63,6 +67,7 @@ export function useStoreCommerce() {
       .then((data) => {
         if (cancelled || !data) return
         setSettings({
+          whatsappEnabled: normalizeWhatsAppEnabled(data.whatsappEnabled),
           whatsappNumber: normalizeWhatsAppNumber(data.whatsappNumber),
           whatsappIconId: normalizeWhatsAppIconId(data.whatsappIconId),
           whatsappIconUrl: normalizeWhatsAppIconUrl(data.whatsappIconUrl),
@@ -89,6 +94,10 @@ export function useStoreCommerce() {
       const detail = (event as CustomEvent<Partial<StoreCommerceSettings>>).detail
       if (!detail) return
       setSettings((prev) => ({
+        whatsappEnabled:
+          detail.whatsappEnabled !== undefined
+            ? normalizeWhatsAppEnabled(detail.whatsappEnabled)
+            : prev.whatsappEnabled,
         whatsappNumber:
           detail.whatsappNumber !== undefined
             ? normalizeWhatsAppNumber(detail.whatsappNumber)

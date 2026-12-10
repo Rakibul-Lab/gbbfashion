@@ -4,10 +4,10 @@ import {
   buildOrderItemProductName,
   orderItemBaseName,
   orderStockLinesEqual,
-  orderTotalAfterItemChange,
   parseOrderItemFields,
   toOrderStockLine,
 } from '@/lib/order-items'
+import { orderTotals, totalForItems } from '@/lib/order-money'
 import {
   deductStockForOrderItems,
   restoreStockForOrderItems,
@@ -17,17 +17,30 @@ export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
 type ItemPatchBody = {
+  productId?: unknown
   color?: unknown
   size?: unknown
   quantity?: unknown
   price?: unknown
+  discount?: unknown
 }
 
 function parsePatch(body: ItemPatchBody) {
+  const productId =
+    typeof body.productId === 'string' && body.productId.trim()
+      ? body.productId.trim()
+      : undefined
   const color = typeof body.color === 'string' ? body.color.trim() : undefined
   const size = typeof body.size === 'string' ? body.size.trim() : undefined
   const quantity = Number(body.quantity)
   const price = Number(body.price)
+  const discount = Number(body.discount)
+
+  if (body.discount !== undefined) {
+    if (!Number.isFinite(discount) || discount < 0) {
+      return { error: 'Discount must be zero or greater' as const }
+    }
+  }
 
   if (body.quantity !== undefined) {
     if (!Number.isFinite(quantity) || quantity < 1 || !Number.isInteger(quantity)) {
@@ -41,10 +54,13 @@ function parsePatch(body: ItemPatchBody) {
   }
 
   return {
+    productId,
     color,
     size,
     quantity: body.quantity !== undefined ? Math.floor(quantity) : undefined,
     price: body.price !== undefined ? Math.round(price * 100) / 100 : undefined,
+    discount:
+      body.discount !== undefined ? Math.round(discount * 100) / 100 : undefined,
   }
 }
 
@@ -62,10 +78,12 @@ export async function PATCH(
     }
 
     if (
+      patch.productId === undefined &&
       patch.color === undefined &&
       patch.size === undefined &&
       patch.quantity === undefined &&
-      patch.price === undefined
+      patch.price === undefined &&
+      patch.discount === undefined
     ) {
       return NextResponse.json({ error: 'No fields to update' }, { status: 400 })
     }
@@ -91,12 +109,36 @@ export async function PATCH(
 
     const existing = order.items[itemIndex]
     const parsed = parseOrderItemFields(existing)
-    const baseName = orderItemBaseName(existing.productName)
+
+    // Swapping the line to a different product rebases the stored name on that
+    // product's name; otherwise the existing base name is kept.
+    const productChanged =
+      patch.productId !== undefined && patch.productId !== existing.productId
+    let nextProductId = existing.productId
+    let baseName = orderItemBaseName(existing.productName)
+    let replacementPrice: number | undefined
+
+    if (productChanged) {
+      const replacement = await db.product.findUnique({
+        where: { id: patch.productId as string },
+      })
+      if (!replacement) {
+        return NextResponse.json({ error: 'Product not found' }, { status: 404 })
+      }
+      nextProductId = replacement.id
+      baseName = replacement.name
+      replacementPrice = replacement.price
+    }
 
     const nextColor = patch.color !== undefined ? patch.color : parsed.color
     const nextSize = patch.size !== undefined ? patch.size : parsed.size
     const nextQuantity = patch.quantity ?? parsed.quantity
-    const nextPrice = patch.price ?? parsed.price
+    // On a product swap with no explicit price, fall back to the new product's
+    // price rather than silently carrying over the old product's.
+    const nextPrice = patch.price ?? replacementPrice ?? parsed.price
+    // A product swap invalidates a discount that was sized against the old price.
+    const nextDiscount =
+      patch.discount ?? (productChanged ? 0 : existing.discount ?? 0)
     const nextProductName = buildOrderItemProductName(baseName, nextColor, nextSize)
 
     const oldStockLine = toOrderStockLine({
@@ -105,37 +147,51 @@ export async function PATCH(
       quantity: existing.quantity,
     })
     const newStockLine = toOrderStockLine({
-      productId: existing.productId,
+      productId: nextProductId,
       productName: nextProductName,
       quantity: nextQuantity,
       color: nextColor || null,
       size: nextSize || null,
     })
 
+    // Compared independently: a line whose product was deleted has no old line
+    // to restore, but the replacement must still be deducted.
     const stockChanged =
-      oldStockLine &&
-      newStockLine &&
+      !oldStockLine ||
+      !newStockLine ||
       !orderStockLinesEqual(oldStockLine, newStockLine)
 
-    const nextTotal = orderTotalAfterItemChange(
-      order.items,
-      order.totalAmount,
-      itemIndex,
-      { price: nextPrice, quantity: nextQuantity },
-    )
+    // Shipping is held constant across the edit; it is whatever the stored
+    // total implied before the change.
+    const { shipping } = orderTotals(order)
+    const nextTotal = totalForItems({
+      items: order.items.map((row, i) =>
+        i === itemIndex
+          ? { price: nextPrice, quantity: nextQuantity, discount: nextDiscount }
+          : row,
+      ),
+      orderDiscount: order.discount ?? 0,
+      shipping,
+    })
 
     const updated = await db.$transaction(async (tx) => {
-      if (stockChanged && oldStockLine && newStockLine) {
-        await restoreStockForOrderItems(tx, [oldStockLine])
-        await deductStockForOrderItems(tx, [newStockLine])
+      if (stockChanged) {
+        if (oldStockLine) {
+          await restoreStockForOrderItems(tx, [oldStockLine])
+        }
+        if (newStockLine) {
+          await deductStockForOrderItems(tx, [newStockLine])
+        }
       }
 
       await tx.orderItem.update({
         where: { id: itemId },
         data: {
+          productId: nextProductId,
           productName: nextProductName,
           quantity: nextQuantity,
           price: nextPrice,
+          discount: nextDiscount,
         },
       })
 
@@ -210,12 +266,15 @@ export async function DELETE(
       return NextResponse.json(updated)
     }
 
-    // Multiple items: restore stock for this item, delete it, and recalculate new order total
+    // Multiple items: restore stock for this item, delete it, and recalculate
+    // the total while holding shipping and the order-level discount steady.
     const remainingItems = order.items.filter((i) => i.id !== itemId)
-    const oldSubtotal = order.items.reduce((s, i) => s + i.price * i.quantity, 0)
-    const newSubtotal = remainingItems.reduce((s, i) => s + i.price * i.quantity, 0)
-    const shipping = Math.max(0, Math.round((order.totalAmount - oldSubtotal) * 100) / 100)
-    const nextTotal = Math.round((newSubtotal + shipping) * 100) / 100
+    const { shipping } = orderTotals(order)
+    const nextTotal = totalForItems({
+      items: remainingItems,
+      orderDiscount: order.discount ?? 0,
+      shipping,
+    })
 
     const updated = await db.$transaction(async (tx) => {
       if (stockLine) {

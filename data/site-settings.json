@@ -5,10 +5,12 @@
   "heroMediaType": "image",
   "heroMediaUrl": "/uploads/branding/main-hero-image-jpg.jpg",
   "currencyCode": "BDT",
+  "whatsappEnabled": false,
+  "codTermsEnabled": true,
   "whatsappNumber": "8801335107218",
   "whatsappIconId": "gradient",
   "whatsappIconUrl": "",
-  "freeDeliveryMin": 2000,
+  "freeDeliveryMin": 4000,
   "deliveryCharge": 150,
   "facebookUrl": "https://www.facebook.com/GBBFashion",
   "instagramUrl": "",
@@ -261,5 +263,23 @@
     "message": "GBB Fashion is undergoing scheduled maintenance to improve your shopping experience. Thank you for your patience.",
     "eta": ""
   },
-  "updatedAt": "2026-12-01T05:00:33.252Z"
+  "sms": {
+    "enabled": false,
+    "otpExpiryMinutes": 3,
+    "enforceOnCheckout": false,
+    "failOpen": false,
+    "preset": "bulksmsbd",
+    "gatewayUrl": "http://bulksmsbd.net/api/smsapi",
+    "httpMethod": "GET",
+    "phoneFormat": "local",
+    "apiKey": "wR5kf7fGWXBTLIlz8Uo36871pCheAPmPlpgG9h7g",
+    "senderId": "",
+    "apiKeyParam": "api_key",
+    "phoneParam": "number",
+    "messageParam": "message",
+    "senderIdParam": "senderid",
+    "extraParams": "",
+    "messageTemplate": "Your GBB Fashion order verification code is {otp}. Valid for {minutes} minutes."
+  },
+  "updatedAt": "2026-12-10T04:55:56.702Z"
 }

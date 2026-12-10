@@ -29,17 +29,80 @@ export function slugFromImageUrl(url: string | null | undefined): string | null 
   return slug
 }
 
-/** Prefer image filename; fall back to product name. */
+/**
+ * Product URL segment, taken from the product name.
+ *
+ * The image filename is only a fallback for unnamed products: a URL should read
+ * as the product ("laptop-document-bag"), not as whatever the photo happened to
+ * be called when it was uploaded.
+ */
 export function productSlugFromFields(opts: {
   name: string
   image?: string | null
 }): string {
-  return slugFromImageUrl(opts.image) || slugify(opts.name)
+  const fromName = slugify(opts.name)
+  if (fromName && fromName !== 'product') return fromName
+  return slugFromImageUrl(opts.image) || fromName
 }
 
-export function productUrlPath(product: { id: string; slug?: string | null }) {
+/**
+ * URL segment for a colour variant, e.g. "Off White" -> "off-white".
+ * Returns '' when the name slugifies to nothing usable.
+ */
+export function colorSlug(name: string | null | undefined): string {
+  const raw = String(name || '').trim()
+  if (!raw) return ''
+  const slug = slugify(raw)
+  // slugify falls back to 'product' for empty input; that is not a colour.
+  return slug === 'product' && !/product/i.test(raw) ? '' : slug
+}
+
+/**
+ * URL segment for a size label, e.g. "14/9" -> "14-9", "M" -> "m".
+ * Sizes hang off a colour, so this shares the colour slug rules.
+ */
+export function sizeSlug(label: string | null | undefined): string {
+  return colorSlug(label)
+}
+
+/**
+ * Canonical path for a product, optionally scoped to a colour and size:
+ *   /products/laptop-bag
+ *   /products/laptop-bag/off-white
+ *   /products/laptop-bag/off-white/14-9
+ *
+ * A size without a colour is meaningless — sizes are defined per colour — so
+ * the size segment is dropped unless a colour is present.
+ */
+export function productUrlPath(
+  product: { id: string; slug?: string | null },
+  color?: string | null,
+  size?: string | null
+) {
   const slug = typeof product.slug === 'string' ? product.slug.trim() : ''
-  return `/products/${slug || product.id}`
+  const base = `/products/${slug || product.id}`
+  const colorPart = colorSlug(color)
+  if (!colorPart) return base
+  const sizePart = sizeSlug(size)
+  return sizePart ? `${base}/${colorPart}/${sizePart}` : `${base}/${colorPart}`
+}
+
+/** Match a URL colour segment against a variant name. */
+export function colorSlugMatches(
+  variantName: string | null | undefined,
+  segment: string | null | undefined
+): boolean {
+  const a = colorSlug(variantName)
+  const b = colorSlug(segment)
+  return Boolean(a) && a === b
+}
+
+/** Match a URL size segment against a size label. */
+export function sizeSlugMatches(
+  sizeLabel: string | null | undefined,
+  segment: string | null | undefined
+): boolean {
+  return colorSlugMatches(sizeLabel, segment)
 }
 
 /** Sanitize an uploaded original filename into `name.ext` (no timestamp prefix). */

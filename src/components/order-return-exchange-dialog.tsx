@@ -44,6 +44,7 @@ import {
   type ProductColorVariant,
 } from '@/lib/product-colors'
 import { cn } from '@/lib/utils'
+import { ProductCombobox } from '@/components/product-combobox'
 
 type OrderLine = {
   id: string
@@ -85,6 +86,8 @@ type ProductSource = {
   colors?: string | null
   image?: string
   secondaryImage?: string | null
+  category?: string
+  stock?: number
 }
 
 export type ReturnExchangeOrder = {
@@ -100,6 +103,8 @@ export type ReturnExchangeOrder = {
 type LineDraft = {
   selected: boolean
   quantity: number
+  /** Replacement product — defaults to the original, may be swapped entirely. */
+  exchangeProductId: string
   exchangeColor: string
   exchangeSize: string
 }
@@ -159,6 +164,7 @@ export function OrderReturnExchangeDialog({
       next[item.id] = {
         selected: left > 0 && order.items.length === 1,
         quantity: left > 0 ? Math.min(1, left) : 0,
+        exchangeProductId: item.productId || '',
         exchangeColor: parsed.color || '',
         exchangeSize: parsed.size || '',
       }
@@ -197,7 +203,9 @@ export function OrderReturnExchangeDialog({
     return selectedLines.reduce((sum, item) => {
       const d = drafts[item.id]
       if (!d) return sum
-      const product = item.productId ? productById.get(item.productId) : null
+      // Price the replacement product, which may not be the original one.
+      const pid = d.exchangeProductId || item.productId
+      const product = pid ? productById.get(pid) : null
       const nextPrice = resolveExchangeUnitPrice(
         product
           ? {
@@ -230,14 +238,26 @@ export function OrderReturnExchangeDialog({
     }))
   }
 
-  const variantsForItem = (item: OrderLine): ProductColorVariant[] => {
-    if (!item.productId) return []
-    const product = productById.get(item.productId)
+  /** Variants of whichever product the line will be exchanged *into*. */
+  const variantsForProduct = (
+    productId: string | null | undefined
+  ): ProductColorVariant[] => {
+    if (!productId) return []
+    const product = productById.get(productId)
     if (!product) return []
     return resolveProductColorVariants({
       ...product,
       image: product.image || '',
     })
+  }
+
+  /** The product a line is being exchanged into (swap target or the original). */
+  const targetProductId = (item: OrderLine) =>
+    drafts[item.id]?.exchangeProductId || item.productId || ''
+
+  const isSwapped = (item: OrderLine) => {
+    const picked = drafts[item.id]?.exchangeProductId
+    return Boolean(picked) && picked !== (item.productId || '')
   }
 
   const handleSubmit = async () => {
@@ -256,6 +276,8 @@ export function OrderReturnExchangeDialog({
           type === RETURN_TYPES.EXCHANGE ? d.exchangeColor || null : null,
         exchangeSize:
           type === RETURN_TYPES.EXCHANGE ? d.exchangeSize || null : null,
+        exchangeProductId:
+          type === RETURN_TYPES.EXCHANGE ? d.exchangeProductId || null : null,
       }
     })
 
@@ -263,7 +285,23 @@ export function OrderReturnExchangeDialog({
       for (const item of selectedLines) {
         const parsed = parseOrderItemFields(item)
         const d = drafts[item.id]
-        if ((parsed.color || parsed.size) && !d.exchangeColor && !d.exchangeSize) {
+        const swapped = isSwapped(item)
+        const variants = variantsForProduct(d.exchangeProductId || item.productId)
+
+        // After a swap the original colour/size no longer apply, so the
+        // replacement's variant must be chosen explicitly.
+        if (swapped && variants.length > 0 && !d.exchangeColor) {
+          toast.error(
+            `Choose a color for the replacement of “${parsed.baseName}”`
+          )
+          return
+        }
+        if (
+          !swapped &&
+          (parsed.color || parsed.size) &&
+          !d.exchangeColor &&
+          !d.exchangeSize
+        ) {
           toast.error(`Choose exchange color/size for “${parsed.baseName}”`)
           return
         }
@@ -376,20 +414,24 @@ export function OrderReturnExchangeDialog({
                 const left = remaining[item.id] ?? 0
                 const draft = drafts[item.id]
                 const parsed = parseOrderItemFields(item)
-                const variants = variantsForItem(item)
+                const swapped = isSwapped(item)
+                const activeProductId = targetProductId(item)
+                const variants = variantsForProduct(activeProductId)
+                // After a swap the original colour means nothing, so it must
+                // not be used as a fallback against the new product.
+                const colorKey = (
+                  draft?.exchangeColor || (swapped ? '' : parsed.color)
+                ).toLowerCase()
                 const colorVariant =
-                  variants.find(
-                    (v) =>
-                      v.name.toLowerCase() ===
-                      (draft?.exchangeColor || parsed.color).toLowerCase()
-                  ) || variants[0]
+                  variants.find((v) => v.name.toLowerCase() === colorKey) ||
+                  variants[0]
                 const sizeOptions =
                   colorVariant && colorHasSizes(colorVariant)
                     ? colorVariant.sizes || []
                     : []
                 const disabled = left < 1
-                const product = item.productId
-                  ? productById.get(item.productId)
+                const product = activeProductId
+                  ? productById.get(activeProductId)
                   : null
                 const exchangeNextPrice =
                   type === RETURN_TYPES.EXCHANGE && draft?.selected
@@ -404,8 +446,8 @@ export function OrderReturnExchangeDialog({
                               secondaryImage: product.secondaryImage,
                             }
                           : null,
-                        draft.exchangeColor || parsed.color || null,
-                        draft.exchangeSize || parsed.size || null,
+                        draft.exchangeColor || (swapped ? null : parsed.color) || null,
+                        draft.exchangeSize || (swapped ? null : parsed.size) || null,
                         item.price
                       )
                     : item.price
@@ -471,11 +513,35 @@ export function OrderReturnExchangeDialog({
                       </div>
                     </div>
 
-                    {type === RETURN_TYPES.EXCHANGE &&
-                      draft?.selected &&
-                      !disabled &&
-                      variants.length > 0 && (
-                        <div className="grid grid-cols-2 gap-2 pl-8">
+                    {type === RETURN_TYPES.EXCHANGE && draft?.selected && !disabled && (
+                      <div className="space-y-2 pl-8">
+                        <div className="space-y-1">
+                          <Label className="text-[10px] text-slate-400">
+                            Replacement product
+                          </Label>
+                          <ProductCombobox
+                            products={products}
+                            value={draft.exchangeProductId}
+                            currencySymbol={currencySymbol}
+                            onChange={(value) =>
+                              // Colour/size belong to the previous product.
+                              updateDraft(item.id, {
+                                exchangeProductId: value,
+                                exchangeColor: '',
+                                exchangeSize: '',
+                              })
+                            }
+                          />
+                          {swapped && (
+                            <p className="text-[10px] text-amber-700">
+                              Swapping to a different product — stock moves
+                              between both products on confirm.
+                            </p>
+                          )}
+                        </div>
+
+                        {variants.length > 0 && (
+                        <div className="grid grid-cols-2 gap-2">
                           <div className="space-y-1">
                             <Label className="text-[10px] text-slate-400">
                               New color
@@ -525,7 +591,10 @@ export function OrderReturnExchangeDialog({
                               </Select>
                             </div>
                           )}
-                          <div className="col-span-2 rounded-lg bg-amber-50 border border-amber-100 px-2.5 py-2 text-xs text-amber-950">
+                        </div>
+                        )}
+
+                        <div className="rounded-lg bg-amber-50 border border-amber-100 px-2.5 py-2 text-xs text-amber-950">
                             <span className="text-slate-600">
                               {money(item.price, currencySymbol)}
                             </span>
@@ -549,9 +618,9 @@ export function OrderReturnExchangeDialog({
                             ) : (
                               <span className="text-slate-500"> · same price</span>
                             )}
-                          </div>
                         </div>
-                      )}
+                      </div>
+                    )}
                   </div>
                 )
               })}

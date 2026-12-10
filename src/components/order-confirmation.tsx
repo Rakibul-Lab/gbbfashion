@@ -1,6 +1,7 @@
 'use client'
 
 import { useStore } from '@/lib/store'
+import { orderStatusLabel } from '@/lib/order-status'
 import { useCurrency } from '@/hooks/use-currency'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -130,7 +131,7 @@ export function OrderConfirmation() {
                     <h2 className="text-lg font-semibold text-slate-900">Order Details</h2>
                   </div>
                   <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-amber-100 text-amber-700">
-                    {order.status.charAt(0).toUpperCase() + order.status.slice(1)}
+                    {orderStatusLabel(order.status)}
                   </span>
                 </div>
 

@@ -18,7 +18,12 @@ import {
   formatVariantSuffix,
   type ProductColorVariant,
 } from '@/lib/product-colors'
-import { consumePendingProductColor } from '@/lib/pending-product-color'
+import {
+  consumePendingProductColor,
+  consumePendingProductSize,
+} from '@/lib/pending-product-color'
+import { productUrlPath } from '@/lib/product-slug'
+import { syncBrowserUrl } from '@/lib/view-routes'
 import { resolveVariantPricing } from '@/lib/product-pricing'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -80,11 +85,24 @@ export function ProductDetail() {
   const [selectedSize, setSelectedSize] = useState('')
   const [activeImage, setActiveImage] = useState('')
   const lastViewedId = useRef<string | null>(null)
+  /** Identifiers the currently loaded product answers to (id and slug). */
+  const loadedKeysRef = useRef<{ id: string; slug: string | null } | null>(null)
 
   useEffect(() => {
     if (!selectedProductId) {
       setLoading(false)
       setNotFound(true)
+      return
+    }
+
+    // The same product can be addressed by id or by slug, and the router sets
+    // whichever the URL carries. Refetching on that swap would blank the page
+    // mid-browse, so bail out when it is the product already on screen.
+    const loaded = loadedKeysRef.current
+    if (
+      loaded &&
+      (loaded.id === selectedProductId || loaded.slug === selectedProductId)
+    ) {
       return
     }
 
@@ -101,6 +119,10 @@ export function ProductDetail() {
           return
         }
         setProduct(data)
+        loadedKeysRef.current = {
+          id: String(data.id),
+          slug: typeof data.slug === 'string' ? data.slug : null,
+        }
         setQuantity(1)
         const variants = resolveProductColorVariants(data)
         const pendingColor = consumePendingProductColor()
@@ -109,11 +131,18 @@ export function ProductDetail() {
           : null
         // Detail page never leads with the featured listing image — use listing color or first color
         const initial = matchedPending || variants[0] || null
+        const pendingSize = consumePendingProductSize()
         if (initial) {
           setSelectedColor(initial.name)
           setActiveImage(initial.image || data.image)
-          // Size stays unselected until the shopper picks one (when sizes exist)
-          setSelectedSize('')
+          // Size stays unselected until the shopper picks one, unless the URL
+          // named one and this colour actually offers it.
+          const matchedSize = pendingSize
+            ? (initial.sizes || []).find(
+                (s) => s.label.trim().toLowerCase() === pendingSize.toLowerCase()
+              )
+            : null
+          setSelectedSize(matchedSize?.label || '')
         } else {
           setSelectedColor('')
           setSelectedSize('')
@@ -226,6 +255,25 @@ export function ProductDetail() {
       setSelectedSize('')
     }
   }, [activeVariant, selectedSize])
+
+  /**
+   * Keep the address bar in step with the chosen colour.
+   *
+   * Deliberately a shallow history replace, not appNavigate/router.replace:
+   * /products/[id]/[color] is a different route, so a router navigation would
+   * re-run the server component and remount the page — which reads as a reload
+   * and refetches the product. Only the URL needs to change here; the colour,
+   * gallery and price are already driven by local state.
+   *
+   * Replace rather than push, so a swatch click does not add a history entry.
+   */
+  useEffect(() => {
+    if (!product) return
+    syncBrowserUrl(
+      productUrlPath(product, selectedColor || null, selectedSize || null),
+      'replace'
+    )
+  }, [product, selectedColor, selectedSize])
 
   const selectColor = (variant: ProductColorVariant | null) => {
     // On product detail, always keep a color when variants exist (no featured-image fallback)

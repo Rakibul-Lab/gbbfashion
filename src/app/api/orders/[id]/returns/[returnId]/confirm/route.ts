@@ -13,9 +13,10 @@ import {
   RETURN_TYPES,
   resolveStatusAfterReturn,
   isReturnType,
-  orderTotalFromItems,
 } from '@/lib/order-returns'
+import { orderTotals, totalForItems } from '@/lib/order-money'
 import { PAYMENT_STATUS } from '@/lib/payment'
+import { toClientError } from '@/lib/api-error'
 
 /** Confirm a pending return/exchange and apply stock + prices + final status. */
 export async function POST(
@@ -54,11 +55,12 @@ export async function POST(
     }
 
     const type = returnRecord.type
-    const previousItems = order.items.map((i) => ({
-      price: i.price,
-      quantity: i.quantity,
-    }))
     const previousTotal = order.totalAmount
+    // Shipping must be read from the pre-exchange order, because the line
+    // mutations below change the subtotal it is derived from. Going through
+    // orderTotals keeps per-item and order-level discounts in the picture —
+    // inferring it as (total − subtotal) silently swallows them.
+    const { shipping: previousShipping } = orderTotals(order)
 
     const result = await db.$transaction(async (tx) => {
       if (returnRecord.restocked) {
@@ -73,6 +75,8 @@ export async function POST(
       }
 
       if (type === RETURN_TYPES.EXCHANGE) {
+        // Stock leaves the replacement product, which may differ from the
+        // returned one when the exchange swaps products.
         await deductStockForOrderItems(
           tx,
           returnRecord.items.map((line) => {
@@ -82,7 +86,7 @@ export async function POST(
               price: line.unitPrice,
             })
             return {
-              productId: line.productId,
+              productId: line.exchangeProductId || line.productId,
               productName:
                 line.exchangeProductName ||
                 buildOrderItemProductName(
@@ -116,40 +120,77 @@ export async function POST(
               ? Math.round(line.exchangeUnitPrice * 100) / 100
               : orderItem.price
 
+          const nextProductId = line.exchangeProductId || orderItem.productId
+
           if (line.quantity >= orderItem.quantity) {
             await tx.orderItem.update({
               where: { id: orderItem.id },
               data: {
+                productId: nextProductId,
                 productName: nextName,
                 price: nextPrice,
               },
             })
+            orderItem.productId = nextProductId
             orderItem.productName = nextName
             orderItem.price = nextPrice
+
+            // Remember what carried the replacement so a reopen can undo it.
+            await tx.orderReturnItem.update({
+              where: { id: line.id },
+              data: { exchangeOrderItemId: orderItem.id, exchangeSplit: false },
+            })
           } else {
+            // Partial exchange splits the line. Split the line discount by
+            // quantity too, otherwise it would all stay on the remainder and
+            // get clamped away when that remainder is worth less than it.
+            const priorDiscount = orderItem.discount ?? 0
+            const movedDiscount =
+              priorDiscount > 0 && orderItem.quantity > 0
+                ? Math.round(
+                    ((priorDiscount * line.quantity) / orderItem.quantity) * 100
+                  ) / 100
+                : 0
+            const keptDiscount = Math.round((priorDiscount - movedDiscount) * 100) / 100
+
             await tx.orderItem.update({
               where: { id: orderItem.id },
-              data: { quantity: orderItem.quantity - line.quantity },
+              data: {
+                quantity: orderItem.quantity - line.quantity,
+                discount: keptDiscount,
+              },
             })
             orderItem.quantity -= line.quantity
+            orderItem.discount = keptDiscount
 
             const created = await tx.orderItem.create({
               data: {
                 orderId: order.id,
-                productId: orderItem.productId,
+                productId: nextProductId,
                 productName: nextName,
                 quantity: line.quantity,
                 price: nextPrice,
+                discount: movedDiscount,
               },
             })
             order.items.push(created)
+
+            await tx.orderReturnItem.update({
+              where: { id: line.id },
+              data: { exchangeOrderItemId: created.id, exchangeSplit: true },
+            })
           }
         }
       }
 
       const completed = await tx.orderReturn.update({
         where: { id: returnRecord.id },
-        data: { status: RETURN_RECORD_STATUS.COMPLETED },
+        data: {
+          status: RETURN_RECORD_STATUS.COMPLETED,
+          // Captured so a reopen restores the exact prior total instead of
+          // recomputing it and drifting on shipping/discounts.
+          previousTotalAmount: previousTotal,
+        },
         include: { items: true },
       })
 
@@ -175,7 +216,11 @@ export async function POST(
       })
       const nextTotal =
         type === RETURN_TYPES.EXCHANGE
-          ? orderTotalFromItems(freshItems, previousTotal, previousItems)
+          ? totalForItems({
+              items: freshItems,
+              orderDiscount: order.discount ?? 0,
+              shipping: previousShipping,
+            })
           : previousTotal
 
       const paymentPatch: { paymentStatus?: string } = {}
@@ -215,13 +260,7 @@ export async function POST(
     return NextResponse.json(result)
   } catch (error) {
     console.error('Order return confirm error:', error)
-    const message =
-      error instanceof Error ? error.message : 'Failed to confirm return'
-    const status =
-      message.toLowerCase().includes('stock') ||
-      message.toLowerCase().includes('insufficient')
-        ? 409
-        : 500
+    const { message, status } = toClientError(error, 'Failed to confirm return')
     return NextResponse.json({ error: message }, { status })
   }
 }

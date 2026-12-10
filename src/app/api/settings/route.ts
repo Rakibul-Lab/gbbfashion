@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { getServerSession } from 'next-auth'
+import { authOptions } from '@/lib/auth'
+import { isSmsCheckoutVerificationEnabled } from '@/lib/sms-settings'
 import {
   getSiteSettings,
   saveSiteSettings,
@@ -16,11 +19,20 @@ import { normalizeBagTheVibeContent, normalizeHeroBento } from '@/lib/site-setti
 export async function GET() {
   try {
     const settings = await getSiteSettings()
-    return NextResponse.json(settings, {
-      headers: {
-        'Cache-Control': 'no-store',
+    // The gateway config (API key!) must never leave the server — only the
+    // single boolean the storefront needs to decide whether to show the OTP step.
+    const { sms, ...publicSettings } = settings
+    return NextResponse.json(
+      {
+        ...publicSettings,
+        smsVerificationEnabled: isSmsCheckoutVerificationEnabled(sms),
       },
-    })
+      {
+        headers: {
+          'Cache-Control': 'no-store',
+        },
+      }
+    )
   } catch (error) {
     console.error('Settings GET error:', error)
     return NextResponse.json({ error: 'Failed to load settings' }, { status: 500 })
@@ -29,6 +41,14 @@ export async function GET() {
 
 export async function PUT(request: NextRequest) {
   try {
+    // Store settings drive pricing, delivery charges and maintenance mode —
+    // admin only. (Note: `sms` is deliberately absent from the whitelist below;
+    // the gateway API key is written solely via /api/admin/sms-settings.)
+    const session = await getServerSession(authOptions)
+    if (!session?.user || session.user.role !== 'admin') {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
     const body = await request.json()
     const patch: Partial<SiteSettings> = {}
 
@@ -49,6 +69,12 @@ export async function PUT(request: NextRequest) {
     }
     if (typeof body.currencyCode === 'string' && body.currencyCode.trim()) {
       patch.currencyCode = body.currencyCode.trim().toUpperCase()
+    }
+    if (typeof body.whatsappEnabled === 'boolean') {
+      patch.whatsappEnabled = body.whatsappEnabled
+    }
+    if (typeof body.codTermsEnabled === 'boolean') {
+      patch.codTermsEnabled = body.codTermsEnabled
     }
     if (typeof body.whatsappNumber === 'string') {
       patch.whatsappNumber = body.whatsappNumber

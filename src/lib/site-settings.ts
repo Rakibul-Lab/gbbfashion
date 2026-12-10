@@ -13,7 +13,9 @@ import {
   MIN_LOGO_DIM,
   mergeHomepageSections,
   DEFAULT_CURRENCY_CODE,
+  DEFAULT_WHATSAPP_ENABLED,
   DEFAULT_WHATSAPP_NUMBER,
+  DEFAULT_COD_TERMS_ENABLED,
   DEFAULT_FREE_DELIVERY_MIN,
   DEFAULT_DELIVERY_CHARGE,
   DEFAULT_WHATSAPP_ICON_ID,
@@ -22,7 +24,9 @@ import {
   DEFAULT_INSTAGRAM_URL,
   DEFAULT_TIKTOK_URL,
   DEFAULT_DEVELOPER_CREDIT,
+  normalizeCodTermsEnabled,
   normalizeDeveloperCredit,
+  normalizeWhatsAppEnabled,
   normalizeWhatsAppNumber,
   normalizeMoneyAmount,
   normalizeWhatsAppIconId,
@@ -51,6 +55,11 @@ import {
   type MaintenanceSettings,
 } from '@/lib/maintenance-settings'
 import {
+  DEFAULT_SMS_SETTINGS,
+  normalizeSmsSettings,
+  type SmsSettings,
+} from '@/lib/sms-settings'
+import {
   mergeSectionMedia,
   type SectionMediaMap,
 } from '@/lib/section-media'
@@ -65,7 +74,11 @@ export {
   DEFAULT_LOGO_WIDTH,
   DEFAULT_PROMO_BANNERS,
   DEFAULT_CURRENCY_CODE,
+  DEFAULT_WHATSAPP_ENABLED,
   DEFAULT_WHATSAPP_NUMBER,
+  DEFAULT_COD_TERMS_ENABLED,
+  COD_TERMS_MESSAGE,
+  COD_TERMS_CONSENT,
   DEFAULT_FREE_DELIVERY_MIN,
   DEFAULT_DELIVERY_CHARGE,
   DEFAULT_WHATSAPP_ICON_ID,
@@ -75,7 +88,9 @@ export {
   DEFAULT_TIKTOK_URL,
   DEFAULT_DEVELOPER_CREDIT,
   WHATSAPP_ICON_PRESETS,
+  normalizeCodTermsEnabled,
   normalizeDeveloperCredit,
+  normalizeWhatsAppEnabled,
   normalizeWhatsAppNumber,
   normalizeMoneyAmount,
   normalizeWhatsAppIconId,
@@ -125,6 +140,9 @@ export type SiteSettings = {
   heroMediaType: HeroMediaType
   heroMediaUrl: string
   currencyCode: string
+  whatsappEnabled: boolean
+  /** Require the Bangla COD terms pop-up before a Cash on Delivery order. */
+  codTermsEnabled: boolean
   whatsappNumber: string
   whatsappIconId: WhatsAppIconId
   whatsappIconUrl: string
@@ -142,6 +160,7 @@ export type SiteSettings = {
   heroBento: HeroBentoConfig
   invoiceEmail: InvoiceEmailSettings
   maintenance: MaintenanceSettings
+  sms: SmsSettings
   updatedAt?: string
 }
 
@@ -188,6 +207,8 @@ export async function getSiteSettings(): Promise<SiteSettings> {
         typeof parsed.currencyCode === 'string' && parsed.currencyCode.trim()
           ? parsed.currencyCode.trim().toUpperCase()
           : DEFAULT_CURRENCY_CODE,
+      whatsappEnabled: normalizeWhatsAppEnabled(parsed.whatsappEnabled),
+      codTermsEnabled: normalizeCodTermsEnabled(parsed.codTermsEnabled),
       whatsappNumber: normalizeWhatsAppNumber(parsed.whatsappNumber),
       whatsappIconId: normalizeWhatsAppIconId(parsed.whatsappIconId),
       whatsappIconUrl: normalizeWhatsAppIconUrl(parsed.whatsappIconUrl),
@@ -229,6 +250,7 @@ export async function getSiteSettings(): Promise<SiteSettings> {
       heroBento: normalizeHeroBento(parsed.heroBento),
       invoiceEmail: normalizeInvoiceEmailSettings(parsed.invoiceEmail),
       maintenance: normalizeMaintenanceSettings(parsed.maintenance),
+      sms: normalizeSmsSettings(parsed.sms),
       updatedAt: parsed.updatedAt,
     }
   } catch {
@@ -239,6 +261,8 @@ export async function getSiteSettings(): Promise<SiteSettings> {
       heroMediaType: DEFAULT_HERO_MEDIA_TYPE,
       heroMediaUrl: '',
       currencyCode: DEFAULT_CURRENCY_CODE,
+      whatsappEnabled: DEFAULT_WHATSAPP_ENABLED,
+      codTermsEnabled: DEFAULT_COD_TERMS_ENABLED,
       whatsappNumber: DEFAULT_WHATSAPP_NUMBER,
       whatsappIconId: DEFAULT_WHATSAPP_ICON_ID,
       whatsappIconUrl: DEFAULT_WHATSAPP_ICON_URL,
@@ -256,6 +280,7 @@ export async function getSiteSettings(): Promise<SiteSettings> {
       heroBento: DEFAULT_HERO_BENTO,
       invoiceEmail: DEFAULT_INVOICE_EMAIL,
       maintenance: DEFAULT_MAINTENANCE,
+      sms: DEFAULT_SMS_SETTINGS,
     }
   }
 }
@@ -282,6 +307,14 @@ export async function saveSiteSettings(patch: Partial<SiteSettings>): Promise<Si
       typeof patch.currencyCode === 'string' && patch.currencyCode.trim()
         ? patch.currencyCode.trim().toUpperCase()
         : current.currencyCode,
+    whatsappEnabled:
+      patch.whatsappEnabled !== undefined
+        ? normalizeWhatsAppEnabled(patch.whatsappEnabled)
+        : current.whatsappEnabled,
+    codTermsEnabled:
+      patch.codTermsEnabled !== undefined
+        ? normalizeCodTermsEnabled(patch.codTermsEnabled)
+        : current.codTermsEnabled,
     whatsappNumber:
       patch.whatsappNumber !== undefined
         ? normalizeWhatsAppNumber(patch.whatsappNumber)
@@ -334,6 +367,7 @@ export async function saveSiteSettings(patch: Partial<SiteSettings>): Promise<Si
     maintenance: normalizeMaintenanceSettings(
       patch.maintenance ?? current.maintenance
     ),
+    sms: normalizeSmsSettings(patch.sms ?? current.sms),
     updatedAt: new Date().toISOString(),
   }
   await fs.writeFile(settingsPath, JSON.stringify(next, null, 2), 'utf8')

@@ -304,6 +304,35 @@ export const DEFAULT_CURRENCY_CODE = 'BDT'
 /** WhatsApp number with country code, digits only preferred (e.g. 8801335107218) */
 export const DEFAULT_WHATSAPP_NUMBER = '8801335107218'
 
+/**
+ * Master switch for the sticky WhatsApp chat button. Defaults to on so existing
+ * sites (whose saved settings predate this flag) keep the button they have —
+ * clearing the number can't hide it, since normalizeWhatsAppNumber falls back
+ * to the default.
+ */
+export const DEFAULT_WHATSAPP_ENABLED = true
+
+
+/**
+ * COD agreement pop-up: the shopper must tick the terms before a Cash on
+ * Delivery order is placed. On by default so the terms are shown unless the
+ * store deliberately turns them off.
+ */
+export const DEFAULT_COD_TERMS_ENABLED = true
+
+/** Bangla agreement shown in the COD confirmation pop-up. */
+export const COD_TERMS_MESSAGE =
+  'আমি পণ্যটি দেখে ও পছন্দ করে অর্ডার কনফার্ম করছি। পণ্যটি হাতে পাওয়ার পর পছন্দ না হলে শুধু ডেলিভারি চার্জ দিয়ে রিটার্ন করে দেব।'
+
+/** Consent line beside the checkbox. */
+export const COD_TERMS_CONSENT =
+  'আমি উপরোক্ত শর্তাবলিতে সম্মতি প্রকাশ করছি।'
+
+export function normalizeCodTermsEnabled(value: unknown): boolean {
+  if (typeof value === 'boolean') return value
+  return DEFAULT_COD_TERMS_ENABLED
+}
+
 /** Free delivery when cart subtotal is at or above this amount */
 export const DEFAULT_FREE_DELIVERY_MIN = 2000
 
@@ -367,6 +396,12 @@ export function normalizeWhatsAppIconUrl(value: unknown): string {
     return trimmed
   }
   return DEFAULT_WHATSAPP_ICON_URL
+}
+
+export function normalizeWhatsAppEnabled(value: unknown): boolean {
+  if (typeof value === 'boolean') return value
+  // Missing/unknown means "not configured yet" — keep the button visible.
+  return DEFAULT_WHATSAPP_ENABLED
 }
 
 export function normalizeWhatsAppNumber(value: unknown): string {

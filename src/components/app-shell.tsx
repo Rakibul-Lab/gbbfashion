@@ -18,9 +18,11 @@ import dynamic from 'next/dynamic'
 
 /** Rehydrate persisted cart before any route-driven store writes */
 function useStoreHydration() {
-  const [hydrated, setHydrated] = useState(() =>
-    typeof window !== 'undefined' ? useStore.persist.hasHydrated() : false
-  )
+  // Always start false so the server and the first client render agree.
+  // Reading hasHydrated() here would return true on a fast client pass and
+  // false on the server, which React reports as a hydration mismatch.
+  // The layout effect below settles it before the first paint.
+  const [hydrated, setHydrated] = useState(false)
 
   useLayoutEffect(() => {
     let cancelled = false
