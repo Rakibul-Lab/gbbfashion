@@ -108,5 +108,19 @@ export function useShopNavigation() {
     [goToProduct]
   )
 
-  return { goToShop, goHome, goToProduct, openProduct }
+  const prefetchShop = useCallback(
+    (options: {
+      category?: string
+      subCategory?: string | null
+      shopMode?: ShopMode
+    } = {}) => {
+      const category = options.category ?? 'all'
+      const shopMode = options.shopMode ?? resolveShopMode(category)
+      const path = buildShopPath(category, options.subCategory ?? null, shopMode)
+      router.prefetch(path)
+    },
+    [router]
+  )
+
+  return { goToShop, goHome, goToProduct, openProduct, prefetchShop }
 }

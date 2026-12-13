@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { toast } from 'sonner'
+import { getCachedSettings, peekCachedSettings } from '@/lib/client-data-cache'
 import { productThumbClass } from '@/lib/product-image'
 import { PAYMENT_METHODS } from '@/lib/payment'
 import { isValidBdMobile } from '@/lib/phone'
@@ -89,8 +90,12 @@ export function CheckoutView() {
   /** Public flag only — the gateway credentials never leave the server. */
   useEffect(() => {
     let cancelled = false
-    fetch('/api/settings', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
+    const cached = peekCachedSettings()
+    if (cached) {
+      setSmsVerificationEnabled(Boolean(cached.smsVerificationEnabled))
+      setCodTermsEnabled(Boolean(cached.codTermsEnabled))
+    }
+    getCachedSettings()
       .then((data) => {
         if (!cancelled && data) {
           setSmsVerificationEnabled(Boolean(data.smsVerificationEnabled))

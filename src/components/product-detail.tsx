@@ -5,6 +5,7 @@ import { useShopNavigation } from '@/hooks/use-shop-navigation'
 import { useCurrency } from '@/hooks/use-currency'
 import { OptimizedImage } from '@/components/optimized-image'
 import { productImageContainerClass } from '@/lib/product-image'
+import { getCachedProducts, peekCachedProductById } from '@/lib/client-data-cache'
 import { AddToCartPlus } from '@/components/add-to-cart-plus'
 import { QuantityInput } from '@/components/quantity-input'
 import { ProductColorSwatches } from '@/components/product-color-swatches'
@@ -106,6 +107,66 @@ export function ProductDetail() {
       return
     }
 
+    const applyLoadedProduct = (data: Product) => {
+      setProduct(data)
+      loadedKeysRef.current = {
+        id: String(data.id),
+        slug: typeof data.slug === 'string' ? data.slug : null,
+      }
+      setQuantity(1)
+      const variants = resolveProductColorVariants(data)
+      const pendingColor = consumePendingProductColor()
+      const matchedPending = pendingColor
+        ? variants.find((v) => v.name.toLowerCase() === pendingColor.toLowerCase())
+        : null
+      const initial = matchedPending || variants[0] || null
+      const pendingSize = consumePendingProductSize()
+      if (initial) {
+        setSelectedColor(initial.name)
+        setActiveImage(initial.image || data.image)
+        const matchedSize = pendingSize
+          ? (initial.sizes || []).find(
+              (s) => s.label.trim().toLowerCase() === pendingSize.toLowerCase()
+            )
+          : null
+        setSelectedSize(matchedSize?.label || '')
+      } else {
+        setSelectedColor('')
+        setSelectedSize('')
+        setActiveImage(data.image)
+      }
+      if (lastViewedId.current !== data.id) {
+        lastViewedId.current = data.id
+        trackViewItem({
+          item_id: data.id,
+          item_name: data.name,
+          item_category: data.category,
+          price: data.price,
+        })
+      }
+      if (data.category) {
+        getCachedProducts<Product>()
+          .then((items) =>
+            setRelated(
+              Array.isArray(items)
+                ? items
+                    .filter((i: Product) => i.id !== data.id && i.category === data.category)
+                    .slice(0, 4)
+                : []
+            )
+          )
+          .catch(console.error)
+      }
+    }
+
+    const cachedHit = peekCachedProductById<Product>(selectedProductId)
+    if (cachedHit) {
+      setNotFound(false)
+      setLoading(false)
+      applyLoadedProduct(cachedHit)
+      return
+    }
+
     setLoading(true)
     setNotFound(false)
     setProduct(null)
@@ -118,57 +179,7 @@ export function ProductDetail() {
           setNotFound(true)
           return
         }
-        setProduct(data)
-        loadedKeysRef.current = {
-          id: String(data.id),
-          slug: typeof data.slug === 'string' ? data.slug : null,
-        }
-        setQuantity(1)
-        const variants = resolveProductColorVariants(data)
-        const pendingColor = consumePendingProductColor()
-        const matchedPending = pendingColor
-          ? variants.find((v) => v.name.toLowerCase() === pendingColor.toLowerCase())
-          : null
-        // Detail page never leads with the featured listing image — use listing color or first color
-        const initial = matchedPending || variants[0] || null
-        const pendingSize = consumePendingProductSize()
-        if (initial) {
-          setSelectedColor(initial.name)
-          setActiveImage(initial.image || data.image)
-          // Size stays unselected until the shopper picks one, unless the URL
-          // named one and this colour actually offers it.
-          const matchedSize = pendingSize
-            ? (initial.sizes || []).find(
-                (s) => s.label.trim().toLowerCase() === pendingSize.toLowerCase()
-              )
-            : null
-          setSelectedSize(matchedSize?.label || '')
-        } else {
-          setSelectedColor('')
-          setSelectedSize('')
-          setActiveImage(data.image)
-        }
-        if (lastViewedId.current !== data.id) {
-          lastViewedId.current = data.id
-          trackViewItem({
-            item_id: data.id,
-            item_name: data.name,
-            item_category: data.category,
-            price: data.price,
-          })
-        }
-        if (data.category) {
-          fetch(`/api/products?category=${data.category}`)
-            .then((r) => r.json())
-            .then((items) =>
-              setRelated(
-                Array.isArray(items)
-                  ? items.filter((i: Product) => i.id !== data.id).slice(0, 4)
-                  : []
-              )
-            )
-            .catch(console.error)
-        }
+        applyLoadedProduct(data)
       })
       .catch(() => {
         setNotFound(true)

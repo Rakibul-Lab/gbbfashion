@@ -21,6 +21,7 @@ import {
   normalizeWhatsAppNumber,
   type WhatsAppIconId,
 } from '@/lib/site-settings-client'
+import { getCachedSettings, peekCachedSettings } from '@/lib/client-data-cache'
 
 export const STORE_SETTINGS_UPDATED_EVENT = 'site-store-settings-updated'
 
@@ -56,37 +57,43 @@ const defaults: StoreCommerceSettings = {
   developerCredit: DEFAULT_DEVELOPER_CREDIT,
 }
 
+function commerceFromData(data: Record<string, unknown> | null): StoreCommerceSettings {
+  if (!data) return defaults
+  return {
+    whatsappEnabled: normalizeWhatsAppEnabled(data.whatsappEnabled),
+    whatsappNumber: normalizeWhatsAppNumber(data.whatsappNumber),
+    whatsappIconId: normalizeWhatsAppIconId(data.whatsappIconId),
+    whatsappIconUrl: normalizeWhatsAppIconUrl(data.whatsappIconUrl),
+    freeDeliveryMin: normalizeMoneyAmount(
+      data.freeDeliveryMin,
+      DEFAULT_FREE_DELIVERY_MIN
+    ),
+    deliveryCharge: normalizeMoneyAmount(
+      data.deliveryCharge,
+      DEFAULT_DELIVERY_CHARGE
+    ),
+    facebookUrl: normalizeSocialUrl(
+      data.facebookUrl !== undefined ? data.facebookUrl : DEFAULT_FACEBOOK_URL,
+      DEFAULT_FACEBOOK_URL
+    ),
+    instagramUrl: normalizeSocialUrl(data.instagramUrl, DEFAULT_INSTAGRAM_URL),
+    tiktokUrl: normalizeSocialUrl(data.tiktokUrl, DEFAULT_TIKTOK_URL),
+    developerCredit: normalizeDeveloperCredit(data.developerCredit),
+  }
+}
+
 export function useStoreCommerce() {
-  const [settings, setSettings] = useState<StoreCommerceSettings>(defaults)
+  const [settings, setSettings] = useState<StoreCommerceSettings>(() =>
+    commerceFromData(peekCachedSettings())
+  )
 
   useEffect(() => {
     let cancelled = false
 
-    fetch('/api/settings', { cache: 'no-store' })
-      .then((res) => res.json())
+    getCachedSettings()
       .then((data) => {
         if (cancelled || !data) return
-        setSettings({
-          whatsappEnabled: normalizeWhatsAppEnabled(data.whatsappEnabled),
-          whatsappNumber: normalizeWhatsAppNumber(data.whatsappNumber),
-          whatsappIconId: normalizeWhatsAppIconId(data.whatsappIconId),
-          whatsappIconUrl: normalizeWhatsAppIconUrl(data.whatsappIconUrl),
-          freeDeliveryMin: normalizeMoneyAmount(
-            data.freeDeliveryMin,
-            DEFAULT_FREE_DELIVERY_MIN
-          ),
-          deliveryCharge: normalizeMoneyAmount(
-            data.deliveryCharge,
-            DEFAULT_DELIVERY_CHARGE
-          ),
-          facebookUrl: normalizeSocialUrl(
-            data.facebookUrl !== undefined ? data.facebookUrl : DEFAULT_FACEBOOK_URL,
-            DEFAULT_FACEBOOK_URL
-          ),
-          instagramUrl: normalizeSocialUrl(data.instagramUrl, DEFAULT_INSTAGRAM_URL),
-          tiktokUrl: normalizeSocialUrl(data.tiktokUrl, DEFAULT_TIKTOK_URL),
-          developerCredit: normalizeDeveloperCredit(data.developerCredit),
-        })
+        setSettings(commerceFromData(data))
       })
       .catch(() => undefined)
 

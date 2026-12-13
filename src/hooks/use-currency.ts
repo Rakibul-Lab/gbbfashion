@@ -7,6 +7,7 @@ import {
   getCurrency,
   type CurrencyOption,
 } from '@/lib/currency'
+import { getCachedSettings, peekCachedSettings } from '@/lib/client-data-cache'
 
 export const CURRENCY_UPDATED_EVENT = 'site-currency-updated'
 
@@ -21,18 +22,27 @@ export function broadcastCurrency(code: string) {
 }
 
 export function useCurrency() {
-  const [currency, setCurrency] = useState<CurrencyOption>(() =>
-    getCurrency(DEFAULT_CURRENCY_CODE)
-  )
+  const [currency, setCurrency] = useState<CurrencyOption>(() => {
+    const cached = peekCachedSettings()
+    const code =
+      typeof cached?.currencyCode === 'string' && cached.currencyCode
+        ? cached.currencyCode
+        : DEFAULT_CURRENCY_CODE
+    return getCurrency(code)
+  })
 
   useEffect(() => {
     let cancelled = false
 
-    fetch('/api/settings', { cache: 'no-store' })
-      .then((res) => res.json())
+    getCachedSettings()
       .then((data) => {
         if (cancelled || !data) return
-        setCurrency(getCurrency(data.currencyCode || DEFAULT_CURRENCY_CODE))
+        setCurrency(
+          getCurrency(
+            (typeof data.currencyCode === 'string' && data.currencyCode) ||
+              DEFAULT_CURRENCY_CODE
+          )
+        )
       })
       .catch(() => undefined)
 

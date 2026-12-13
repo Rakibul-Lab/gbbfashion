@@ -297,6 +297,26 @@ function AppShellInner({ collectionSlug }: AppShellProps) {
     })
   }, [router])
 
+  // Prefetch common storefront routes once the main thread is idle
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const prefetchCore = () => {
+      router.prefetch('/collections/all')
+      router.prefetch('/cart')
+      router.prefetch('/checkout')
+    }
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(prefetchCore, { timeout: 2500 })
+      return () => win.cancelIdleCallback?.(id)
+    }
+    const timer = window.setTimeout(prefetchCore, 1200)
+    return () => window.clearTimeout(timer)
+  }, [router])
+
   useLayoutEffect(() => {
     if (!storeHydrated) return
     const search = searchParams?.toString() ? `?${searchParams.toString()}` : ''
@@ -368,7 +388,10 @@ function AppShellInner({ collectionSlug }: AppShellProps) {
     !isAdmin &&
     !allowDuringMaintenance
 
-  if (!maintenanceLoaded || !authReady) {
+  // Only block rendering behind a loader when an admin/account route needs auth resolution.
+  // Public storefront routes render immediately without waiting on session/settings roundtrips.
+  const needsAuthGate = view === 'admin' || view === 'account' || onAdminPath
+  if (needsAuthGate && !authReady) {
     return (
       <div className="min-h-screen flex flex-col bg-white overflow-x-clip">
         <AuthGuard>

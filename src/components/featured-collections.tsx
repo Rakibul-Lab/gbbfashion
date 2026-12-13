@@ -17,6 +17,7 @@ import { resolveProductColorVariants } from '@/lib/product-colors'
 import { normalizePrimeCollection } from '@/lib/prime-collection'
 import { trackSelectItem, trackViewItemList } from '@/lib/gtm'
 import { setPendingProductColor } from '@/lib/pending-product-color'
+import { getCachedProducts, peekCachedProducts } from '@/lib/client-data-cache'
 
 type CollectionTab = 'bags' | 'shoes'
 
@@ -302,9 +303,18 @@ export function FeaturedCollections({
 
   useEffect(() => {
     let cancelled = false
+    const cached = peekCachedProducts<ApiProduct>()
+    if (cached) {
+      setProducts(
+        cached
+          .map((p) => mapApiToCard(p))
+          .filter((p): p is PrimeCardProduct => Boolean(p))
+      )
+      setLoading(false)
+      return
+    }
     setLoading(true)
-    fetch('/api/products', { cache: 'no-store' })
-      .then((res) => res.json())
+    getCachedProducts<ApiProduct>()
       .then((data) => {
         if (cancelled) return
         const list = Array.isArray(data) ? data : []

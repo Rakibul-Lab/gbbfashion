@@ -167,6 +167,9 @@ export type SiteSettings = {
 const settingsPath = path.join(process.cwd(), 'data', 'site-settings.json')
 const uploadsDir = path.join(process.cwd(), 'public', 'uploads')
 
+let cachedSiteSettings: { data: SiteSettings; at: number } | null = null
+const SERVER_SETTINGS_TTL_MS = 10_000
+
 export function clampLogoDim(size: unknown, fallback: number): number {
   const n = typeof size === 'number' ? size : Number(size)
   if (!Number.isFinite(n)) return fallback
@@ -183,6 +186,12 @@ export async function ensureSiteDirs() {
 }
 
 export async function getSiteSettings(): Promise<SiteSettings> {
+  if (
+    cachedSiteSettings &&
+    Date.now() - cachedSiteSettings.at < SERVER_SETTINGS_TTL_MS
+  ) {
+    return cachedSiteSettings.data
+  }
   try {
     const raw = await fs.readFile(settingsPath, 'utf8')
     const parsed = JSON.parse(raw) as Partial<SiteSettings> & { logoSize?: number }
@@ -197,7 +206,7 @@ export async function getSiteSettings(): Promise<SiteSettings> {
       return ''
     }
 
-    return {
+    const resolved: SiteSettings = {
       logoUrl: sanitizeBrandUrl(parsed.logoUrl),
       logoWidth: clampLogoDim(parsed.logoWidth ?? legacy ?? DEFAULT_LOGO_WIDTH, DEFAULT_LOGO_WIDTH),
       logoHeight: clampLogoDim(parsed.logoHeight ?? legacy ?? DEFAULT_LOGO_HEIGHT, DEFAULT_LOGO_HEIGHT),
@@ -253,6 +262,8 @@ export async function getSiteSettings(): Promise<SiteSettings> {
       sms: normalizeSmsSettings(parsed.sms),
       updatedAt: parsed.updatedAt,
     }
+    cachedSiteSettings = { data: resolved, at: Date.now() }
+    return resolved
   } catch {
     return {
       logoUrl: '',
@@ -371,6 +382,7 @@ export async function saveSiteSettings(patch: Partial<SiteSettings>): Promise<Si
     updatedAt: new Date().toISOString(),
   }
   await fs.writeFile(settingsPath, JSON.stringify(next, null, 2), 'utf8')
+  cachedSiteSettings = { data: next, at: Date.now() }
   return next
 }
 

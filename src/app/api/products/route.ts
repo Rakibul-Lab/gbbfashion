@@ -12,6 +12,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const category = searchParams.get('category')
     const search = searchParams.get('search')
+    const view = searchParams.get('view')
 
     const where: Record<string, unknown> = {}
 
@@ -29,10 +30,39 @@ export async function GET(request: NextRequest) {
       ]
     }
 
-    const products = await db.product.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-    })
+    const products =
+      view === 'card'
+        ? await db.product.findMany({
+            where,
+            orderBy: { createdAt: 'desc' },
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              price: true,
+              originalPrice: true,
+              category: true,
+              subCategory: true,
+              image: true,
+              secondaryImage: true,
+              galleryImages: true,
+              rating: true,
+              stock: true,
+              inStock: true,
+              badge: true,
+              colors: true,
+              collection: true,
+              hasFlash: true,
+              isNewArrival: true,
+              isPrimeDrop: true,
+              isFeatured: true,
+              sortOrder: true,
+            },
+          })
+        : await db.product.findMany({
+            where,
+            orderBy: { createdAt: 'desc' },
+          })
 
     return NextResponse.json(products, { headers: cacheHeaders })
   } catch (error) {

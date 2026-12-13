@@ -13,20 +13,23 @@ import {
   normalizeBagTheVibeContent,
   type BagTheVibeContent,
 } from '@/lib/site-settings-client'
+import { getCachedSettings, peekCachedSettings } from '@/lib/client-data-cache'
 
 export function BagTheVibe() {
   const { setView, selectProduct } = useStore()
   const { format } = useCurrency()
   const { get } = useSectionMedia()
-  const [content, setContent] = useState<BagTheVibeContent>(DEFAULT_BAG_THE_VIBE)
+  const [content, setContent] = useState<BagTheVibeContent>(() => {
+    const cached = peekCachedSettings()
+    return cached ? normalizeBagTheVibeContent(cached.bagTheVibe) : DEFAULT_BAG_THE_VIBE
+  })
 
   useEffect(() => {
     let cancelled = false
-    fetch('/api/settings', { cache: 'no-store' })
-      .then((r) => r.json())
+    getCachedSettings()
       .then((data) => {
-        if (cancelled) return
-        setContent(normalizeBagTheVibeContent(data?.bagTheVibe))
+        if (cancelled || !data) return
+        setContent(normalizeBagTheVibeContent(data.bagTheVibe))
       })
       .catch(() => {})
 

@@ -36,10 +36,11 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { useShopNavigation } from '@/hooks/use-shop-navigation'
 import { useSiteLogo } from '@/hooks/use-site-logo'
 import { useNavCategories } from '@/hooks/use-nav-categories'
+import { getCachedSettings, peekCachedSettings } from '@/lib/client-data-cache'
 import { DEFAULT_ANNOUNCEMENTS } from '@/lib/site-settings-client'
 
 export function Header() {
-  const { goToShop, goHome } = useShopNavigation()
+  const { goToShop, goHome, prefetchShop } = useShopNavigation()
   const { logoUrl, logoWidth, logoHeight } = useSiteLogo()
   const { categories: navCategories } = useNavCategories()
   const { setView, setAccountTab, setUser, cartCount, user } = useStore()
@@ -63,10 +64,14 @@ export function Header() {
 
   useEffect(() => {
     let cancelled = false
-    fetch('/api/settings', { cache: 'no-store' })
-      .then((r) => r.json())
+    const cached = peekCachedSettings()
+    if (cached && Array.isArray(cached.announcements) && cached.announcements.length > 0) {
+      setAnnouncementMessages(cached.announcements.map(String))
+      return
+    }
+    getCachedSettings()
       .then((data) => {
-        if (cancelled) return
+        if (cancelled || !data) return
         if (Array.isArray(data.announcements) && data.announcements.length > 0) {
           setAnnouncementMessages(data.announcements.map(String))
         }
@@ -410,7 +415,10 @@ export function Header() {
                 <div
                   key={cat.value}
                   className="relative h-full flex items-center shrink-0"
-                  onMouseEnter={() => cat.subcategories.length > 0 && handleDropdownEnter(cat.value)}
+                  onMouseEnter={() => {
+                    prefetchShop({ category: cat.value })
+                    if (cat.subcategories.length > 0) handleDropdownEnter(cat.value)
+                  }}
                   onMouseLeave={handleDropdownLeave}
                 >
                   <button

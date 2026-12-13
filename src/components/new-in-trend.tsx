@@ -18,6 +18,7 @@ import {
   type ProductColorVariant,
 } from '@/lib/product-colors'
 import { setPendingProductColor } from '@/lib/pending-product-color'
+import { getCachedProducts, peekCachedProducts } from '@/lib/client-data-cache'
 
 type TrendTab = 'trend' | 'arrivals'
 
@@ -169,9 +170,14 @@ export function NewInTrend({
 
   useEffect(() => {
     let cancelled = false
+    const cached = peekCachedProducts<ApiProduct>()
+    if (cached) {
+      setProducts(cached)
+      setLoading(false)
+      return
+    }
     setLoading(true)
-    fetch('/api/products', { cache: 'no-store' })
-      .then((r) => r.json())
+    getCachedProducts<ApiProduct>()
       .then((data) => {
         if (cancelled || !Array.isArray(data)) return
         setProducts(data)

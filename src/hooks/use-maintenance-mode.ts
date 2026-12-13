@@ -6,6 +6,7 @@ import {
   normalizeMaintenanceSettings,
   type MaintenanceSettings,
 } from '@/lib/maintenance-settings'
+import { getCachedSettings, peekCachedSettings } from '@/lib/client-data-cache'
 
 export const MAINTENANCE_UPDATED_EVENT = 'site-maintenance-updated'
 
@@ -18,14 +19,16 @@ export function broadcastMaintenance(settings: MaintenanceSettings) {
 }
 
 export function useMaintenanceMode() {
-  const [settings, setSettings] = useState<MaintenanceSettings>(DEFAULT_MAINTENANCE)
-  const [loaded, setLoaded] = useState(false)
+  const [settings, setSettings] = useState<MaintenanceSettings>(() => {
+    const cached = peekCachedSettings()
+    return cached ? normalizeMaintenanceSettings(cached.maintenance) : DEFAULT_MAINTENANCE
+  })
+  const [loaded, setLoaded] = useState(() => Boolean(peekCachedSettings()))
 
   useEffect(() => {
     let cancelled = false
 
-    fetch('/api/settings', { cache: 'no-store' })
-      .then((res) => res.json())
+    getCachedSettings()
       .then((data) => {
         if (cancelled) return
         setSettings(normalizeMaintenanceSettings(data?.maintenance))

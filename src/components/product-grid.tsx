@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { CategoryHero } from '@/components/category-hero'
 import { useSectionMedia } from '@/hooks/use-section-media'
 import { SHOP_HERO_MEDIA_KEYS } from '@/lib/section-media'
+import { getCachedProducts, peekCachedProducts } from '@/lib/client-data-cache'
 import { OptimizedImage } from '@/components/optimized-image'
 import { motion } from 'framer-motion'
 import { Search, SlidersHorizontal } from 'lucide-react'
@@ -177,19 +178,15 @@ export function ProductGrid() {
   const { goToShop, goToProduct } = useShopNavigation()
   const { format } = useCurrency()
   const { get } = useSectionMedia()
-  const [products, setProducts] = useState<Product[]>([])
+  const [products, setProducts] = useState<Product[]>(
+    () => peekCachedProducts<Product>() ?? []
+  )
   const [sortBy, setSortBy] = useState<SortOption>('default')
   const [priceMax, setPriceMax] = useState<number>(500)
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
   useEffect(() => {
-    const shouldFilterServer = shopMode === 'category' && categoryFilter !== 'all'
-    const url = shouldFilterServer
-      ? `/api/products?category=${encodeURIComponent(categoryFilter)}`
-      : '/api/products'
-
-    fetch(url)
-      .then((res) => res.json())
+    getCachedProducts<Product>()
       .then((data) => {
         if (!Array.isArray(data)) return
         setProducts(data)

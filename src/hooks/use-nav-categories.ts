@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { NavCategory } from '@/lib/categories'
 import { navCategories as fallbackNav } from '@/lib/categories'
+import { getCachedCategories, peekCachedCategories } from '@/lib/client-data-cache'
 
 type ApiCategory = {
   slug: string
@@ -31,14 +32,15 @@ function toNav(categories: ApiCategory[]): NavCategory[] {
 
 /** Loads nav categories from admin CMS with static fallback */
 export function useNavCategories() {
-  const [categories, setCategories] = useState<NavCategory[]>(fallbackNav)
-  const [loaded, setLoaded] = useState(false)
+  const [categories, setCategories] = useState<NavCategory[]>(() => {
+    const cached = peekCachedCategories<ApiCategory>()
+    return cached && cached.length > 0 ? toNav(cached) : fallbackNav
+  })
+  const [loaded, setLoaded] = useState(() => Boolean(peekCachedCategories()))
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (force = false) => {
     try {
-      const res = await fetch('/api/categories?nav=1', { cache: 'no-store' })
-      if (!res.ok) return
-      const data = (await res.json()) as ApiCategory[]
+      const data = await getCachedCategories<ApiCategory>(force)
       if (Array.isArray(data) && data.length > 0) {
         setCategories(toNav(data))
       }

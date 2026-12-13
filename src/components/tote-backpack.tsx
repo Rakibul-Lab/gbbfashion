@@ -18,6 +18,7 @@ import {
   resolveProductColorVariants,
   type ProductColorVariant,
 } from '@/lib/product-colors'
+import { getCachedProducts, peekCachedProducts } from '@/lib/client-data-cache'
 import { setPendingProductColor } from '@/lib/pending-product-color'
 
 type ToteBackpackTab = 'tote' | 'backpack'
@@ -179,9 +180,14 @@ export function ToteBackpack() {
 
   useEffect(() => {
     let cancelled = false
+    const cached = peekCachedProducts<ApiProduct>()
+    if (cached) {
+      setProducts(cached)
+      setLoading(false)
+      return
+    }
     setLoading(true)
-    fetch('/api/products', { cache: 'no-store' })
-      .then((r) => r.json())
+    getCachedProducts<ApiProduct>()
       .then((data) => {
         if (cancelled || !Array.isArray(data)) return
         setProducts(data)

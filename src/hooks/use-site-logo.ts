@@ -10,6 +10,7 @@ import {
   mimeFromUrl,
   type SiteBranding,
 } from '@/lib/site-settings-client'
+import { getCachedSettings, peekCachedSettings } from '@/lib/client-data-cache'
 
 const FAVICON_ATTR = 'data-gbb-favicon'
 
@@ -47,14 +48,41 @@ function applyFavicon(logoUrl: string) {
   add('apple-touch-icon', '180x180')
 }
 
+function brandingFromData(data: Record<string, unknown> | null): SiteBranding {
+  if (!data) {
+    return {
+      logoUrl: DEFAULT_LOGO_URL,
+      logoWidth: DEFAULT_LOGO_WIDTH,
+      logoHeight: DEFAULT_LOGO_HEIGHT,
+      heroMediaType: DEFAULT_HERO_MEDIA_TYPE,
+      heroMediaUrl: DEFAULT_HERO_MEDIA_URL,
+    }
+  }
+  return {
+    logoUrl: (typeof data.logoUrl === 'string' && data.logoUrl) || DEFAULT_LOGO_URL,
+    logoWidth:
+      typeof data.logoWidth === 'number'
+        ? data.logoWidth
+        : typeof data.logoSize === 'number'
+          ? data.logoSize
+          : DEFAULT_LOGO_WIDTH,
+    logoHeight:
+      typeof data.logoHeight === 'number'
+        ? data.logoHeight
+        : typeof data.logoSize === 'number'
+          ? data.logoSize
+          : DEFAULT_LOGO_HEIGHT,
+    heroMediaType: data.heroMediaType === 'video' ? 'video' : 'image',
+    heroMediaUrl:
+      (typeof data.heroMediaUrl === 'string' && data.heroMediaUrl) ||
+      DEFAULT_HERO_MEDIA_URL,
+  }
+}
+
 export function useSiteLogo() {
-  const [branding, setBranding] = useState<SiteBranding>({
-    logoUrl: DEFAULT_LOGO_URL,
-    logoWidth: DEFAULT_LOGO_WIDTH,
-    logoHeight: DEFAULT_LOGO_HEIGHT,
-    heroMediaType: DEFAULT_HERO_MEDIA_TYPE,
-    heroMediaUrl: DEFAULT_HERO_MEDIA_URL,
-  })
+  const [branding, setBranding] = useState<SiteBranding>(() =>
+    brandingFromData(peekCachedSettings())
+  )
 
   // Prefer saved logo immediately (avoids flash of default while /api/settings loads)
   useEffect(() => {
@@ -64,27 +92,10 @@ export function useSiteLogo() {
   useEffect(() => {
     let cancelled = false
 
-    fetch('/api/settings', { cache: 'no-store' })
-      .then((res) => res.json())
+    getCachedSettings()
       .then((data) => {
         if (cancelled || !data) return
-        const next: SiteBranding = {
-          logoUrl: data.logoUrl || DEFAULT_LOGO_URL,
-          logoWidth:
-            typeof data.logoWidth === 'number'
-              ? data.logoWidth
-              : typeof data.logoSize === 'number'
-                ? data.logoSize
-                : DEFAULT_LOGO_WIDTH,
-          logoHeight:
-            typeof data.logoHeight === 'number'
-              ? data.logoHeight
-              : typeof data.logoSize === 'number'
-                ? data.logoSize
-                : DEFAULT_LOGO_HEIGHT,
-          heroMediaType: data.heroMediaType === 'video' ? 'video' : 'image',
-          heroMediaUrl: data.heroMediaUrl || DEFAULT_HERO_MEDIA_URL,
-        }
+        const next = brandingFromData(data)
         setBranding(next)
         queueMicrotask(() => {
           if (!cancelled) applyFavicon(next.logoUrl)

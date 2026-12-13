@@ -6,7 +6,7 @@ type CacheEntry<T> = {
   inflight: Promise<T | null> | null
 }
 
-const CACHE_TTL_MS = 15_000
+const CACHE_TTL_MS = 60_000
 
 const settingsCache: CacheEntry<Record<string, unknown>> = {
   data: null,
@@ -15,6 +15,12 @@ const settingsCache: CacheEntry<Record<string, unknown>> = {
 }
 
 const productsCache: CacheEntry<unknown[]> = {
+  data: null,
+  timestamp: 0,
+  inflight: null,
+}
+
+const categoriesCache: CacheEntry<unknown[]> = {
   data: null,
   timestamp: 0,
   inflight: null,
@@ -40,6 +46,17 @@ function ensureCacheInvalidationListeners() {
     productsCache.data = null
     productsCache.timestamp = 0
   })
+
+  window.addEventListener('categories-updated', () => {
+    categoriesCache.data = null
+    categoriesCache.timestamp = 0
+  })
+}
+
+export function peekCachedSettings(): Record<string, unknown> | null {
+  if (!settingsCache.data) return null
+  if (Date.now() - settingsCache.timestamp >= CACHE_TTL_MS) return null
+  return settingsCache.data
 }
 
 export async function getCachedSettings(
@@ -74,6 +91,12 @@ export async function getCachedSettings(
   return promise
 }
 
+export function peekCachedProducts<T = unknown>(): T[] | null {
+  if (!productsCache.data) return null
+  if (Date.now() - productsCache.timestamp >= CACHE_TTL_MS) return null
+  return productsCache.data as T[]
+}
+
 export async function getCachedProducts<T = unknown>(
   forceRefresh = false
 ): Promise<T[]> {
@@ -95,11 +118,57 @@ export async function getCachedProducts<T = unknown>(
       productsCache.timestamp = Date.now()
       return arr
     })
-    .catch(() => (productsCache.data ?? []))
+    .catch(() => productsCache.data ?? [])
     .finally(() => {
       productsCache.inflight = null
     })
 
   productsCache.inflight = promise
+  return (await promise) as T[]
+}
+
+export function peekCachedProductById<T extends { id?: string; slug?: string | null }>(
+  idOrSlug: string
+): T | null {
+  const list = peekCachedProducts<T>()
+  if (!list) return null
+  return (
+    list.find((p) => p.id === idOrSlug || (p.slug && p.slug === idOrSlug)) ?? null
+  )
+}
+
+export function peekCachedCategories<T = unknown>(): T[] | null {
+  if (!categoriesCache.data) return null
+  if (Date.now() - categoriesCache.timestamp >= CACHE_TTL_MS) return null
+  return categoriesCache.data as T[]
+}
+
+export async function getCachedCategories<T = unknown>(
+  forceRefresh = false
+): Promise<T[]> {
+  ensureCacheInvalidationListeners()
+  const now = Date.now()
+
+  if (!forceRefresh && categoriesCache.data && now - categoriesCache.timestamp < CACHE_TTL_MS) {
+    return categoriesCache.data as T[]
+  }
+  if (!forceRefresh && categoriesCache.inflight) {
+    return (await categoriesCache.inflight) as T[]
+  }
+
+  const promise = fetch('/api/categories?nav=1', { cache: 'no-store' })
+    .then((res) => (res.ok ? res.json() : []))
+    .then((data) => {
+      const arr = Array.isArray(data) ? data : []
+      categoriesCache.data = arr
+      categoriesCache.timestamp = Date.now()
+      return arr
+    })
+    .catch(() => categoriesCache.data ?? [])
+    .finally(() => {
+      categoriesCache.inflight = null
+    })
+
+  categoriesCache.inflight = promise
   return (await promise) as T[]
 }
