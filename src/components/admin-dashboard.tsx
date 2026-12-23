@@ -116,6 +116,7 @@ import {
   EyeOff,
 } from 'lucide-react'
 import { OrderInvoiceDialog, type InvoiceOrder } from '@/components/order-invoice'
+import { AddOrderPage } from '@/components/add-order-page'
 import { OrderConfirmDialog } from '@/components/order-confirm-dialog'
 import { OrderExchangeView } from '@/components/order-exchange-view'
 import { AdminLiveClock } from '@/components/admin-live-clock'
@@ -407,6 +408,7 @@ type AdminPage =
   | 'settings'
   | 'order-confirm'
   | 'order-exchange'
+  | 'add-order'
 
 const ADMIN_PAGES = new Set<AdminPage>([
   'overview',
@@ -420,6 +422,7 @@ const ADMIN_PAGES = new Set<AdminPage>([
   'settings',
   'order-confirm',
   'order-exchange',
+  'add-order',
 ])
 
 function parseAdminPage(raw: string | null | undefined): AdminPage {
@@ -665,7 +668,11 @@ export function AdminDashboard() {
   const setView = useStore((s) => s.setView)
   const setUser = useStore((s) => s.setUser)
   const user = useStore((s) => s.user)
-  const { developerCredit, deliveryCharge: currentDeliveryCharge } = useStoreCommerce()
+  const {
+    developerCredit,
+    deliveryCharge: currentDeliveryCharge,
+    freeDeliveryMin: currentFreeDeliveryMin,
+  } = useStoreCommerce()
   const { logoUrl, logoWidth, logoHeight } = useSiteLogo()
   const { symbol: currencySymbol, format: formatMoney, code: currencyCode } = useCurrency()
   const router = useRouter()
@@ -762,6 +769,7 @@ export function AdminDashboard() {
   /** Bulk cleanup of stale, never-verified checkout attempts */
   const [clearUnverifiedOpen, setClearUnverifiedOpen] = useState(false)
   const [clearingUnverified, setClearingUnverified] = useState(false)
+  const [cancelledModalOpen, setCancelledModalOpen] = useState(false)
   const [reels, setReels] = useState<Reel[]>([])
   const [users, setUsers] = useState<User[]>([])
   const [catalogCategories, setCatalogCategories] = useState<CatalogCategory[]>([])
@@ -1020,13 +1028,20 @@ export function AdminDashboard() {
 
   const todayProducts = products.filter((p) => isSameLocalDay(p.createdAt)).length
   const todaysOrdersList = orders.filter((o) => isSameLocalDay(o.createdAt))
-  const todayOrders = todaysOrdersList.filter((o) => !isExcludedFromStats(o)).length
+  const todayOrders = todaysOrdersList.filter(
+    (o) => !isExcludedFromStats(o) && o.status !== PARTIAL_DELIVERY_STATUS
+  ).length
   const todayRevenue = todaysOrdersList
     .filter((o) => !isExcludedFromStats(o))
     .reduce((sum, o) => sum + netOrderRevenue(o), 0)
   const todayDelivered = orders.filter(
     (o) =>
       o.status === 'delivered' &&
+      (isSameLocalDay(o.updatedAt) || isSameLocalDay(o.createdAt))
+  ).length
+  const todayCancelled = orders.filter(
+    (o) =>
+      (o.status === 'cancelled' || o.status === PARTIAL_DELIVERY_STATUS) &&
       (isSameLocalDay(o.updatedAt) || isSameLocalDay(o.createdAt))
   ).length
 
@@ -1069,13 +1084,14 @@ export function AdminDashboard() {
   /**
    * Cancelled orders for the same date range. Built from `orders`, not
    * `activeOrders`, because cancellations are filtered out of that list.
-   * Strictly `cancelled`: sms_pending never became an order, and partial
-   * delivery still earned its courier fee.
+   * Partial deliveries are included too: the goods came back, so they belong
+   * in the cancelled count alongside full cancellations. `sms_pending` stays
+   * out because it never became an order.
    */
   const overviewCancelledOrders = useMemo(() => {
     return orders.filter(
       (o) =>
-        o.status === 'cancelled' &&
+        (o.status === 'cancelled' || o.status === PARTIAL_DELIVERY_STATUS) &&
         orderMatchesDateRange(
           o.createdAt,
           overviewDatePreset,
@@ -1087,7 +1103,9 @@ export function AdminDashboard() {
 
   // Overview metrics derived from filtered data
   const overviewProductCount = overviewFilteredProducts.length
-  const overviewOrderCount = overviewFilteredOrders.length
+  const overviewOrderCount = overviewFilteredOrders.filter(
+    (o) => o.status !== PARTIAL_DELIVERY_STATUS
+  ).length
   const overviewRevenue = overviewFilteredOrders.reduce(
     (sum, o) => sum + netOrderRevenue(o),
     0
@@ -1129,6 +1147,11 @@ export function AdminDashboard() {
     (sum, o) => sum + o.items.reduce((iSum, it) => iSum + (it.quantity || 1), 0),
     0
   )
+  const overviewCancelledOnlyCount = overviewCancelledOrders.filter(
+    (o) => o.status === 'cancelled'
+  ).length
+  const overviewPartialInCancelledCount =
+    overviewCancelledCount - overviewCancelledOnlyCount
 
   /** Revenue excluding the courier fee — what the goods actually earned. */
   const overviewNetRevenue = overviewRevenue - overviewDeliveryCharges
@@ -2315,7 +2338,8 @@ export function AdminDashboard() {
                   const isActive =
                     activePage === item.page ||
                     ((activePage === 'order-confirm' ||
-                      activePage === 'order-exchange') &&
+                      activePage === 'order-exchange' ||
+                      activePage === 'add-order') &&
                       item.page === 'orders')
                   return (
                     <button
@@ -2548,6 +2572,7 @@ export function AdminDashboard() {
               {activePage === 'settings' && <SettingsPage />}
               {activePage === 'order-confirm' && OrderConfirmPage()}
               {activePage === 'order-exchange' && OrderExchangePage()}
+              {activePage === 'add-order' && AddOrderPageView()}
             </motion.div>
           </AnimatePresence>
         </div>
@@ -2636,6 +2661,91 @@ export function AdminDashboard() {
                 <RotateCcw className="h-4 w-4 mr-1.5" />
               )}
               Back to exchanging
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Cancelled Orders Summary Modal */}
+      <Dialog open={cancelledModalOpen} onOpenChange={setCancelledModalOpen}>
+        <DialogContent className="w-[calc(100%-1.5rem)] max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-red-700">
+              <X className="h-4 w-4" />
+              Cancelled Orders
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-xl border border-red-100 bg-red-50/60 p-3">
+                <p className="text-[11px] font-medium text-red-700">Cancelled Orders</p>
+                <p className="text-xl font-bold text-red-900 tabular-nums mt-0.5">
+                  {overviewCancelledCount}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] font-medium text-slate-600">Cancelled Units</p>
+                <p className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
+                  {overviewCancelledItems} pcs
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] font-medium text-slate-600">Today&apos;s Cancelled</p>
+                <p className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
+                  {todayCancelled}
+                </p>
+              </div>
+            </div>
+
+            {overviewCancelledOrders.length === 0 ? (
+              <p className="text-sm text-slate-500 text-center py-8">
+                No cancelled orders in this range.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
+                {overviewCancelledOrders.slice(0, 12).map((o) => (
+                  <div
+                    key={o.id}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm bg-white"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-900 truncate">
+                        {o.customerName}{' '}
+                        <span className="font-mono text-xs text-slate-400">#{o.id.slice(-8)}</span>
+                        {o.status === PARTIAL_DELIVERY_STATUS ? (
+                          <span className="ml-1.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
+                            Partial
+                          </span>
+                        ) : null}
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        {o.customerPhone} · {o.items.reduce((s, it) => s + (it.quantity || 1), 0)} pcs ·{' '}
+                        {new Date(o.createdAt).toLocaleDateString()}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-semibold text-slate-900 tabular-nums">
+                        {formatMoney(o.totalAmount)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCancelledModalOpen(false)}>
+              Close
+            </Button>
+            <Button
+              className="bg-slate-900 hover:bg-slate-800 text-white"
+              onClick={() => {
+                setCancelledModalOpen(false)
+                setOrderFilter('cancelled')
+                goToPage('orders')
+              }}
+            >
+              View All in Orders
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -3138,6 +3248,19 @@ export function AdminDashboard() {
         color: 'text-red-600',
         bg: 'bg-red-50',
         badge: `${overviewCancelledItems} pcs cancelled`,
+        note: `${overviewCancelledOnlyCount} cancelled · ${overviewPartialInCancelledCount} partial delivery`,
+        onClick: () => setCancelledModalOpen(true),
+      },
+      {
+        label: isFiltered ? 'Filtered Partial' : 'Partial Delivery',
+        value: overviewPartialDeliveryCount,
+        icon: RotateCcw,
+        color: 'text-sky-600',
+        bg: 'bg-sky-50',
+        badge:
+          overviewPartialDeliveryCharges > 0
+            ? `${formatMoney(overviewPartialDeliveryCharges)} delivery fee`
+            : 'Returned parcels',
       },
       {
         label: isFiltered ? `Filtered Revenue (${currencySymbol})` : `Total Revenue (${currencySymbol})`,
@@ -3214,6 +3337,14 @@ export function AdminDashboard() {
         icon: Truck,
         color: 'text-emerald-700',
         bg: 'bg-emerald-50',
+      },
+      {
+        label: "Today's Cancelled",
+        value: todayCancelled,
+        icon: X,
+        color: 'text-red-600',
+        bg: 'bg-red-50',
+        onClick: () => setCancelledModalOpen(true),
       },
     ]
 
@@ -3361,8 +3492,8 @@ export function AdminDashboard() {
         </div>
 
         {/* Stat cards */}
-        {/* 8 tiles: 4 per row on large screens rather than 6 + an orphan row. */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
+        {/* 9 tiles: clean 3x3 grid on medium/large screens */}
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-3.5">
           {statCards.map((stat, i) => (
             <motion.div
               key={stat.label}
@@ -3370,7 +3501,14 @@ export function AdminDashboard() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: i * 0.05 }}
             >
-              <Card className="rounded-xl border-slate-200 h-full">
+              <Card
+                className={`rounded-xl border-slate-200 h-full ${
+                  'onClick' in stat && stat.onClick
+                    ? 'cursor-pointer hover:border-red-200 hover:shadow-sm transition-all'
+                    : ''
+                }`}
+                onClick={'onClick' in stat ? stat.onClick : undefined}
+              >
                 <CardContent className="p-3.5 sm:p-4 flex flex-col justify-between h-full space-y-2">
                   <div className="flex items-start justify-between gap-1.5">
                     <div className={`h-8 w-8 rounded-lg ${stat.bg} flex items-center justify-center shrink-0`}>
@@ -3385,6 +3523,11 @@ export function AdminDashboard() {
                   <div>
                     <p className="text-[11px] text-slate-500 font-medium leading-tight">{stat.label}</p>
                     <p className="text-lg font-bold text-slate-900 mt-0.5 tabular-nums tracking-tight">{stat.value}</p>
+                    {'note' in stat && stat.note ? (
+                      <p className="text-[10px] text-slate-500 font-medium mt-0.5 leading-snug">
+                        {stat.note}
+                      </p>
+                    ) : null}
                   </div>
                 </CardContent>
               </Card>
@@ -3404,7 +3547,7 @@ export function AdminDashboard() {
               Live
             </span>
           </div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
             {todayStatCards.map((stat, i) => (
               <motion.div
                 key={stat.label}
@@ -3412,7 +3555,14 @@ export function AdminDashboard() {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: 0.15 + i * 0.08 }}
               >
-                <Card className="rounded-xl border-slate-200 bg-gradient-to-br from-white to-slate-50/80">
+                <Card
+                  className={`rounded-xl border-slate-200 bg-gradient-to-br from-white to-slate-50/80 ${
+                    'onClick' in stat && stat.onClick
+                      ? 'cursor-pointer hover:border-red-200 hover:shadow-sm transition-all'
+                      : ''
+                  }`}
+                  onClick={'onClick' in stat ? stat.onClick : undefined}
+                >
                   <CardContent className="p-4 sm:p-6">
                     <div className="flex items-center gap-3">
                       <div
@@ -5000,6 +5150,28 @@ export function AdminDashboard() {
     )
   }
 
+  // ─── Add Order Page ────────────────────────────────────────────────────────
+
+  function AddOrderPageView() {
+    return (
+      <AddOrderPage
+        products={products}
+        currencySymbol={currencySymbol}
+        deliveryCharge={currentDeliveryCharge}
+        freeDeliveryMin={currentFreeDeliveryMin}
+        onBack={() => goToPage('orders')}
+        onCreated={() => {
+          void (async () => {
+            await fetchOrders()
+            void fetchProducts()
+            window.dispatchEvent(new CustomEvent('products-updated'))
+            goToPage('orders')
+          })()
+        }}
+      />
+    )
+  }
+
   // ─── Orders Page ───────────────────────────────────────────────────────────
 
   function OrdersPage() {
@@ -5064,30 +5236,40 @@ export function AdminDashboard() {
               {ordersHaveActiveFilters ? ' matching filters' : ''}
             </p>
           </div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                className="rounded-lg shrink-0"
-                disabled={filteredOrders.length === 0}
-              >
-                <Download className="h-4 w-4 mr-1.5" />
-                Export
-                <ChevronDown className="h-3.5 w-3.5 ml-1.5 opacity-60" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuItem onClick={() => handleExportOrders('excel')}>
-                <FileSpreadsheet className="h-4 w-4 mr-2" />
-                Export Excel
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => handleExportOrders('pdf')}>
-                <FileText className="h-4 w-4 mr-2" />
-                Export PDF
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              className="rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white shrink-0"
+              onClick={() => goToPage('add-order')}
+            >
+              <Plus className="h-4 w-4 mr-1.5" />
+              Add order
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="rounded-lg shrink-0"
+                  disabled={filteredOrders.length === 0}
+                >
+                  <Download className="h-4 w-4 mr-1.5" />
+                  Export
+                  <ChevronDown className="h-3.5 w-3.5 ml-1.5 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem onClick={() => handleExportOrders('excel')}>
+                  <FileSpreadsheet className="h-4 w-4 mr-2" />
+                  Export Excel
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => handleExportOrders('pdf')}>
+                  <FileText className="h-4 w-4 mr-2" />
+                  Export PDF
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
 
         <div className="flex flex-col gap-3">
@@ -5487,6 +5669,24 @@ export function AdminDashboard() {
                                           onClick={() => setReturnExchangeOrder(order)}
                                         >
                                           <ArrowLeftRight className="h-3.5 w-3.5" />
+                                        </Button>
+                                      ) : null}
+
+                                      {/* Direct Cancel Order button */}
+                                      {order.status !== 'cancelled' &&
+                                      order.status !== 'sms_pending' ? (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-8 w-8 p-0 rounded-lg border-red-200 text-red-600 hover:text-red-700 hover:bg-red-50 shrink-0"
+                                          disabled={savingOrderId === order.id}
+                                          title="Cancel order"
+                                          aria-label="Cancel order"
+                                          onClick={() =>
+                                            void handleUpdateOrderStatus(order.id, 'cancelled')
+                                          }
+                                        >
+                                          <X className="h-3.5 w-3.5" />
                                         </Button>
                                       ) : null}
 

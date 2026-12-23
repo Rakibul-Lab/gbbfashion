@@ -183,3 +183,22 @@ body {
   overflow-x: clip;
   max-width: 100vw;
 }
+
+/* Radix Select always locks body scroll while its menu is open, and the lock
+   sets `overflow: hidden` plus compensating margins/padding on <body>. An
+   overflow-hidden body becomes a scroll container, which breaks `position:
+   sticky` for the admin top header (it scrolls away while the menu is open and
+   snaps back on close). Keep the page's normal overflow while a select is open
+   so the header stays pinned. Scoped with :has() so dialogs keep their lock. */
+html body[data-scroll-locked]:has([data-slot="select-content"][data-state="open"]) {
+  overflow-x: clip !important;
+  overflow-y: visible !important;
+  overscroll-behavior: auto !important;
+  position: static !important;
+  margin-top: 0 !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding-top: 0 !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
